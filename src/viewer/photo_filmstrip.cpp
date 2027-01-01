@@ -40,6 +40,27 @@ size_t active_pixel_bytes_of(const ktui::ImageBuffer& img) noexcept {
 RenderPhotoFilmstrip::RenderPhotoFilmstrip(const CodecRegistry* codecs)
     : m_codecs(codecs) {
     cursor_shape = ktui::CursorShape::Arrow;
+    on_pointer_hover = [this](ktui::PointerEvent& e) {
+        const int h = hit_test_item(e.local_position);
+        if (h != m_hovered_index) {
+            m_hovered_index = h;
+            cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
+            mark_needs_paint();
+            if (ktui::Window* w = ktui::Window::for_node(this)) {
+                w->request_redraw();
+            }
+        }
+    };
+    on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (m_hovered_index != -1) {
+            m_hovered_index = -1;
+            cursor_shape = ktui::CursorShape::Arrow;
+            mark_needs_paint();
+            if (ktui::Window* w = ktui::Window::for_node(this)) {
+                w->request_redraw();
+            }
+        }
+    };
     m_worker = std::thread([this]() { worker_loop(); });
 }
 
@@ -525,6 +546,22 @@ RenderViewerSplit::RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
     : m_canvas(std::move(canvas)), m_filmstrip(std::move(filmstrip)) {
     if (m_canvas) append_child(m_canvas.get());
     if (m_filmstrip) append_child(m_filmstrip.get());
+
+    on_pointer_hover = [this](ktui::PointerEvent& e) {
+        if (!m_enabled) return;
+        if (m_filmstrip && m_filmstrip->is_dragging()) {
+            set_revealed(true);
+            return;
+        }
+        const float zone = m_revealed ? kKeepZone : kTriggerZone;
+        set_revealed(pointer_in_edge_zone(e.local_position, zone));
+    };
+    on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (!m_enabled) return;
+        if (!m_filmstrip || !m_filmstrip->is_dragging()) {
+            set_revealed(false);
+        }
+    };
 }
 
 RenderViewerSplit::~RenderViewerSplit() {

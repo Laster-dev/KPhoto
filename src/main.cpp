@@ -301,20 +301,14 @@ int main(int argc, char** argv) {
 
         auto dlg = ktui::ContentDialog("图片信息")
             .child(build_info_dialog_content(canvas->image().get(), current_path))
-            .close_button("关闭")
+            .close_button("")
             .width(440.0f)
             .dismiss_on_outside_click(true)
-            .on_result([&](ktui::ContentDialogResult res) {
+            .on_result([&](ktui::ContentDialogResult) {
                 info_dialog_overlay_id = 0;
                 snap.info_open = false;
-                if (res == ktui::ContentDialogResult::Primary && !current_path.empty()) {
-                    ktui::Clipboard::set_text(current_path);
-                }
                 sync_chrome();
             });
-        if (!current_path.empty()) {
-            dlg.primary_button("复制路径");
-        }
         info_dialog_overlay_id = dlg.show(win.get());
         if (info_dialog_overlay_id == 0) {
             snap.info_open = false;

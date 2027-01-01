@@ -184,6 +184,21 @@ void apply_theme_mode(SettingsState& state, int mode) {
     if (state.app) {
         state.app->set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
     }
+#if defined(_WIN32)
+    if (state.window && state.window->platform_window()) {
+        if (HWND hwnd = static_cast<HWND>(state.window->platform_window()->get_native_handle())) {
+            if (HMODULE dwm = ::GetModuleHandleW(L"dwmapi.dll")) {
+                using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+                if (auto set_attr = reinterpret_cast<DwmSetAttrFn>(::GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+                    const BOOL dm = dark ? TRUE : FALSE;
+                    const COLORREF cap = dark ? RGB(28, 28, 32) : RGB(243, 243, 243);
+                    set_attr(hwnd, 20u, &dm, sizeof(dm));   // DWMWA_USE_IMMERSIVE_DARK_MODE
+                    set_attr(hwnd, 35u, &cap, sizeof(cap)); // DWMWA_CAPTION_COLOR
+                }
+            }
+        }
+    }
+#endif
     if (state.on_chrome_sync) state.on_chrome_sync();
 }
 

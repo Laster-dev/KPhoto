@@ -32,6 +32,9 @@ RenderPhotoCanvas::RenderPhotoCanvas() {
             const bool ok = sample_pixel_at(ev.local_position, px, py, r, g, b, a);
             m_on_eyedropper_hover(ok, px, py, r, g, b, a);
         }
+        if (m_crop_active && !m_crop_dragging) {
+            cursor_shape = cursor_for_crop_mode(hit_test_crop_handle(ev.local_position));
+        }
     };
     on_pointer_exit = [this](ktui::PointerEvent&) {
         if (m_eyedropper_active && m_on_eyedropper_hover) {
@@ -477,10 +480,121 @@ ktui::PointF RenderPhotoCanvas::canvas_to_image_px(ktui::PointF local_pos) const
     return {ix, iy};
 }
 
+RenderPhotoCanvas::CropDragMode RenderPhotoCanvas::hit_test_crop_handle(ktui::PointF local_pos) const noexcept {
+    if (!m_crop_active || !m_crop_has_rect || !m_image || !m_image->ok()) return CropDragMode::Create;
+    const ktui::Rect dst = image_display_rect();
+    const float sc = effective_scale();
+    const ktui::Rect cr = ktui::Rect::from_xywh(
+        dst.min_x + m_crop_rect_px.min_x * sc,
+        dst.min_y + m_crop_rect_px.min_y * sc,
+        m_crop_rect_px.width() * sc,
+        m_crop_rect_px.height() * sc);
+
+    constexpr float kCorner = 10.0f;
+    constexpr float kEdge = 7.0f;
+    auto near_pt = [&](float x, float y) {
+        return std::abs(local_pos.x - x) <= kCorner && std::abs(local_pos.y - y) <= kCorner;
+    };
+    if (near_pt(cr.min_x, cr.min_y)) return CropDragMode::ResizeTL;
+    if (near_pt(cr.max_x, cr.min_y)) return CropDragMode::ResizeTR;
+    if (near_pt(cr.min_x, cr.max_y)) return CropDragMode::ResizeBL;
+    if (near_pt(cr.max_x, cr.max_y)) return CropDragMode::ResizeBR;
+
+    if (local_pos.y >= cr.min_y && local_pos.y <= cr.max_y) {
+        if (std::abs(local_pos.x - cr.min_x) <= kEdge) return CropDragMode::ResizeL;
+        if (std::abs(local_pos.x - cr.max_x) <= kEdge) return CropDragMode::ResizeR;
+    }
+    if (local_pos.x >= cr.min_x && local_pos.x <= cr.max_x) {
+        if (std::abs(local_pos.y - cr.min_y) <= kEdge) return CropDragMode::ResizeT;
+        if (std::abs(local_pos.y - cr.max_y) <= kEdge) return CropDragMode::ResizeB;
+    }
+    if (cr.contains(local_pos)) return CropDragMode::Move;
+    return CropDragMode::Create;
+}
+
+ktui::CursorShape RenderPhotoCanvas::cursor_for_crop_mode(CropDragMode mode) const noexcept {
+    switch (mode) {
+        case CropDragMode::ResizeTL:
+        case CropDragMode::ResizeBR: return ktui::CursorShape::ResizeNWSE;
+        case CropDragMode::ResizeTR:
+        case CropDragMode::ResizeBL: return ktui::CursorShape::ResizeNESW;
+        case CropDragMode::ResizeL:
+        case CropDragMode::ResizeR:  return ktui::CursorShape::ResizeEW;
+        case CropDragMode::ResizeT:
+        case CropDragMode::ResizeB:  return ktui::CursorShape::ResizeNS;
+        case CropDragMode::Move:     return ktui::CursorShape::PointingHand;
+        default:                     return ktui::CursorShape::Crosshair;
+    }
+}
+
 void RenderPhotoCanvas::update_crop_rect_from_drag(ktui::PointF cur_px) noexcept {
     if (!m_image || !m_image->ok()) return;
     const float iw = static_cast<float>(m_image->original_width);
     const float ih = static_cast<float>(m_image->original_height);
+    constexpr float kMinSide = 4.0f;
+
+    if (m_crop_drag_mode == CropDragMode::Move) {
+        const float dx = cur_px.x - m_crop_anchor_px.x;
+        const float dy = cur_px.y - m_crop_anchor_px.y;
+        const float w = m_crop_orig_rect_px.width();
+        const float h = m_crop_orig_rect_px.height();
+        const float nx = std::clamp(m_crop_orig_rect_px.min_x + dx, 0.0f, std::max(0.0f, iw - w));
+        const float ny = std::clamp(m_crop_orig_rect_px.min_y + dy, 0.0f, std::max(0.0f, ih - h));
+        m_crop_rect_px = ktui::Rect::from_xywh(std::round(nx), std::round(ny), std::round(w), std::round(h));
+        m_crop_has_rect = (w >= 2.0f && h >= 2.0f);
+        return;
+    }
+
+    if (m_crop_drag_mode == CropDragMode::ResizeL || m_crop_drag_mode == CropDragMode::ResizeR ||
+        m_crop_drag_mode == CropDragMode::ResizeT || m_crop_drag_mode == CropDragMode::ResizeB ||
+        m_crop_drag_mode == CropDragMode::ResizeTL || m_crop_drag_mode == CropDragMode::ResizeTR ||
+        m_crop_drag_mode == CropDragMode::ResizeBL || m_crop_drag_mode == CropDragMode::ResizeBR) {
+        float x0 = m_crop_orig_rect_px.min_x;
+        float y0 = m_crop_orig_rect_px.min_y;
+        float x1 = m_crop_orig_rect_px.max_x;
+        float y1 = m_crop_orig_rect_px.max_y;
+
+        if (m_crop_drag_mode == CropDragMode::ResizeL || m_crop_drag_mode == CropDragMode::ResizeTL || m_crop_drag_mode == CropDragMode::ResizeBL) {
+            x0 = std::clamp(cur_px.x, 0.0f, x1 - kMinSide);
+        }
+        if (m_crop_drag_mode == CropDragMode::ResizeR || m_crop_drag_mode == CropDragMode::ResizeTR || m_crop_drag_mode == CropDragMode::ResizeBR) {
+            x1 = std::clamp(cur_px.x, x0 + kMinSide, iw);
+        }
+        if (m_crop_drag_mode == CropDragMode::ResizeT || m_crop_drag_mode == CropDragMode::ResizeTL || m_crop_drag_mode == CropDragMode::ResizeTR) {
+            y0 = std::clamp(cur_px.y, 0.0f, y1 - kMinSide);
+        }
+        if (m_crop_drag_mode == CropDragMode::ResizeB || m_crop_drag_mode == CropDragMode::ResizeBL || m_crop_drag_mode == CropDragMode::ResizeBR) {
+            y1 = std::clamp(cur_px.y, y0 + kMinSide, ih);
+        }
+
+        if (m_crop_aspect > 0.0f) {
+            float w = x1 - x0;
+            float h = y1 - y0;
+            if (m_crop_drag_mode == CropDragMode::ResizeL || m_crop_drag_mode == CropDragMode::ResizeR) {
+                h = w / m_crop_aspect;
+                const float cy = (y0 + y1) * 0.5f;
+                y0 = std::clamp(cy - h * 0.5f, 0.0f, std::max(0.0f, ih - h));
+                y1 = std::min(ih, y0 + h);
+            } else if (m_crop_drag_mode == CropDragMode::ResizeT || m_crop_drag_mode == CropDragMode::ResizeB) {
+                w = h * m_crop_aspect;
+                const float cx = (x0 + x1) * 0.5f;
+                x0 = std::clamp(cx - w * 0.5f, 0.0f, std::max(0.0f, iw - w));
+                x1 = std::min(iw, x0 + w);
+            } else {
+                if (w / std::max(1.0f, h) > m_crop_aspect) h = w / m_crop_aspect;
+                else w = h * m_crop_aspect;
+                if (m_crop_drag_mode == CropDragMode::ResizeTL) { x0 = std::max(0.0f, x1 - w); y0 = std::max(0.0f, y1 - h); }
+                else if (m_crop_drag_mode == CropDragMode::ResizeTR) { x1 = std::min(iw, x0 + w); y0 = std::max(0.0f, y1 - h); }
+                else if (m_crop_drag_mode == CropDragMode::ResizeBL) { x0 = std::max(0.0f, x1 - w); y1 = std::min(ih, y0 + h); }
+                else { x1 = std::min(iw, x0 + w); y1 = std::min(ih, y0 + h); }
+            }
+        }
+        m_crop_rect_px = ktui::Rect{std::round(x0), std::round(y0), std::round(x1), std::round(y1)};
+        m_crop_has_rect = (m_crop_rect_px.width() >= 2.0f && m_crop_rect_px.height() >= 2.0f);
+        return;
+    }
+
+    // Create new selection from anchor
     float dx = cur_px.x - m_crop_anchor_px.x;
     float dy = cur_px.y - m_crop_anchor_px.y;
     if (m_crop_aspect > 0.0f) {
@@ -744,12 +858,22 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
             ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, std::round(cr.min_y + ch * 2.0f / 3.0f), cw, 1.0f), guide, 0.0f, 0.0f);
         }
 
-        // Crisp 1.5px white border
+        // Crisp 1.5px white border + 8px corner handles
         const ktui::Color border{1.0f, 1.0f, 1.0f, 0.94f};
         ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.min_y, cw, 1.5f), border, 0.0f, 0.0f);
         ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.max_y - 1.5f, cw, 1.5f), border, 0.0f, 0.0f);
         ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.min_y, 1.5f, ch), border, 0.0f, 0.0f);
         ctx.draw_rect(ktui::Rect::from_xywh(cr.max_x - 1.5f, cr.min_y, 1.5f, ch), border, 0.0f, 0.0f);
+
+        constexpr float kHandle = 8.0f;
+        const float hh = kHandle * 0.5f;
+        const ktui::PointF corners[4] = {
+            {cr.min_x, cr.min_y}, {cr.max_x, cr.min_y},
+            {cr.min_x, cr.max_y}, {cr.max_x, cr.max_y}
+        };
+        for (const auto& pt : corners) {
+            ctx.draw_rect(ktui::Rect::from_xywh(pt.x - hh, pt.y - hh, kHandle, kHandle), border, 2.0f, 0.0f);
+        }
 
         // Live dimensions badge
         char cbuf[64];
@@ -835,11 +959,16 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
             return ktui::InputMessageResult::Handled;
         }
         if (m_crop_active && m_image && m_image->ok()) {
+            m_crop_drag_mode = hit_test_crop_handle(ev.local_position);
             m_crop_anchor_px = canvas_to_image_px(ev.local_position);
+            m_crop_orig_rect_px = m_crop_rect_px;
             m_crop_dragging = true;
-            m_crop_has_rect = false;
-            m_crop_rect_px = ktui::Rect{m_crop_anchor_px.x, m_crop_anchor_px.y,
-                                        m_crop_anchor_px.x, m_crop_anchor_px.y};
+            cursor_shape = cursor_for_crop_mode(m_crop_drag_mode);
+            if (m_crop_drag_mode == CropDragMode::Create) {
+                m_crop_has_rect = false;
+                m_crop_rect_px = ktui::Rect{m_crop_anchor_px.x, m_crop_anchor_px.y,
+                                            m_crop_anchor_px.x, m_crop_anchor_px.y};
+            }
             mark_needs_paint();
             return ktui::InputMessageResult::Handled;
         }

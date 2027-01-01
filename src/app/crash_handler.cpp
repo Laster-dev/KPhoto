@@ -1,10 +1,12 @@
 #include "app/crash_handler.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <vector>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -12,6 +14,7 @@
 #include <ShlObj.h>
 #else
 #include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -44,6 +47,36 @@ std::string wide_to_utf8(const wchar_t* ws) {
     std::string out(static_cast<size_t>(n - 1), '\0');
     ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), n, nullptr, nullptr);
     return out;
+}
+
+void prune_old_crash_files_win32(size_t max_keep) {
+    if (g_crash_dir_w[0] == L'\0') return;
+    wchar_t pat[MAX_PATH + 8] = {};
+    std::swprintf(pat, MAX_PATH + 8, L"%ls\\KPhoto_*", g_crash_dir_w);
+    WIN32_FIND_DATAW ffd{};
+    HANDLE h = ::FindFirstFileW(pat, &ffd);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    struct Entry {
+        std::wstring path;
+        uint64_t mtime{0};
+    };
+    std::vector<Entry> items;
+    do {
+        if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const uint64_t mt = (static_cast<uint64_t>(ffd.ftLastWriteTime.dwHighDateTime) << 32) |
+                            static_cast<uint64_t>(ffd.ftLastWriteTime.dwLowDateTime);
+        items.push_back(Entry{std::wstring(g_crash_dir_w) + L"\\" + ffd.cFileName, mt});
+    } while (::FindNextFileW(h, &ffd));
+    ::FindClose(h);
+
+    if (items.size() <= max_keep) return;
+    std::sort(items.begin(), items.end(), [](const Entry& a, const Entry& b) {
+        return a.mtime > b.mtime;
+    });
+    for (size_t i = max_keep; i < items.size(); ++i) {
+        ::DeleteFileW(items[i].path.c_str());
+    }
 }
 
 void init_crash_dir_win32() {
@@ -192,6 +225,35 @@ void ensure_dir_posix(const char* path) {
     ::mkdir(tmp, 0755);
 }
 
+void prune_old_crash_files_posix(size_t max_keep) {
+    if (g_crash_dir_posix[0] == '\0') return;
+    DIR* d = ::opendir(g_crash_dir_posix);
+    if (!d) return;
+
+    struct Entry {
+        std::string path;
+        uint64_t mtime{0};
+    };
+    std::vector<Entry> items;
+    while (struct dirent* ent = ::readdir(d)) {
+        if (std::strncmp(ent->d_name, "KPhoto_", 7) != 0) continue;
+        std::string full = std::string(g_crash_dir_posix) + "/" + ent->d_name;
+        struct stat st{};
+        if (::stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+            items.push_back(Entry{std::move(full), static_cast<uint64_t>(st.st_mtime)});
+        }
+    }
+    ::closedir(d);
+
+    if (items.size() <= max_keep) return;
+    std::sort(items.begin(), items.end(), [](const Entry& a, const Entry& b) {
+        return a.mtime > b.mtime;
+    });
+    for (size_t i = max_keep; i < items.size(); ++i) {
+        ::unlink(items[i].path.c_str());
+    }
+}
+
 void init_crash_dir_posix() {
 #if defined(__APPLE__)
     const char* home = std::getenv("HOME");
@@ -300,14 +362,17 @@ void posix_crash_signal_handler(int sig, siginfo_t* info, void*) {
 } // namespace
 
 void install_crash_handler() {
+    constexpr size_t kMaxCrashFiles = 10u;
 #if defined(_WIN32)
     init_crash_dir_win32();
+    prune_old_crash_files_win32(kMaxCrashFiles);
     ::SetUnhandledExceptionFilter(unhandled_exception_filter);
     ::_set_invalid_parameter_handler(invalid_param_handler);
     ::_set_purecall_handler(purecall_handler);
     std::set_terminate(terminate_handler_win32);
 #else
     init_crash_dir_posix();
+    prune_old_crash_files_posix(kMaxCrashFiles);
 
     // Allow native OS core dumps up to hard limit (so gdb / coredumpctl can inspect full core)
     struct rlimit rl{};

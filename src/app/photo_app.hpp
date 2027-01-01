@@ -52,6 +52,7 @@ private:
     void toggle_shortcuts_dialog();
     void set_fullscreen(bool on);
     void set_settings_page(bool open);
+    void show_toast(const std::string& message);
 
     void on_image_decoded(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> decoded);
     void on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned);
@@ -79,6 +80,8 @@ private:
     ktui::State<bool> m_show_bottom_bar{true};
     ktui::State<bool> m_show_viewer{true};
     ktui::State<bool> m_is_loading{false};
+    ktui::State<bool> m_toast_visible{false};
+    ktui::State<std::string> m_toast_text{};
     ktui::State<bool> m_in_settings_state{false};
     ktui::State<bool> m_filmstrip_revealed{false};
     ktui::State<bool> m_filmstrip_handle_visible{false};
@@ -101,6 +104,8 @@ private:
     FilmstripPosition m_strip_pos{FilmstripPosition::Bottom};
     bool m_hide_timer_active{false};
     std::chrono::steady_clock::time_point m_hide_deadline{};
+    bool m_toast_timer_active{false};
+    std::chrono::steady_clock::time_point m_toast_deadline{};
 
     // Animation ticker state (0% CPU for static images; exact frame-delay pacing for GIF/APNG/WebP)
     std::mutex m_anim_mtx;

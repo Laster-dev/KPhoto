@@ -107,8 +107,101 @@ void transform_rgba_pixels(const uint8_t* src, uint32_t sw, uint32_t sh,
     }
 }
 
-// ==================== 1. WebP Codec (Static + Animated via libwebp) ====================
+// ==================== 1. WebP Codec (Static + Single-Canvas Streaming Animated via libwebp) ====================
 #if defined(KPHOTO_HAS_WEBP)
+class WebpStreamDecoder final : public IAnimatedStream {
+public:
+    ~WebpStreamDecoder() override {
+        if (m_dec) WebPAnimDecoderDelete(m_dec);
+    }
+
+    bool init(std::span<const uint8_t> bytes, std::vector<uint8_t>& first_frame_rgba, std::string& err) {
+        m_bytes.assign(bytes.begin(), bytes.end());
+        m_wp_data.bytes = m_bytes.data();
+        m_wp_data.size = m_bytes.size();
+
+        WebPAnimDecoderOptions dec_opts{};
+        WebPAnimDecoderOptionsInit(&dec_opts);
+        dec_opts.color_mode = MODE_RGBA;
+        dec_opts.use_threads = 1;
+
+        m_dec = WebPAnimDecoderNew(&m_wp_data, &dec_opts);
+        if (!m_dec) {
+            err = "无法创建 WebP 动图解码器";
+            return false;
+        }
+        if (!WebPAnimDecoderGetInfo(m_dec, &m_info) || m_info.canvas_width == 0 || m_info.canvas_height == 0 ||
+            m_info.frame_count == 0) {
+            err = "无法读取 WebP 动图信息";
+            return false;
+        }
+
+        const size_t frame_bytes = static_cast<size_t>(m_info.canvas_width) * m_info.canvas_height * 4u;
+        uint8_t* rgba = nullptr;
+        int ts = 0;
+        if (!WebPAnimDecoderGetNext(m_dec, &rgba, &ts) || !rgba) {
+            err = "WebP 动图首帧解码失败";
+            return false;
+        }
+        first_frame_rgba.assign(rgba, rgba + frame_bytes);
+        m_prev_ts = ts;
+        m_cur_delay_ms = static_cast<uint32_t>(ts > 16 ? ts : 100);
+        m_cur_frame = 0;
+        return true;
+    }
+
+    [[nodiscard]] uint32_t width() const noexcept { return m_info.canvas_width; }
+    [[nodiscard]] uint32_t height() const noexcept { return m_info.canvas_height; }
+    [[nodiscard]] size_t frame_count() const noexcept override { return m_info.frame_count; }
+    [[nodiscard]] size_t current_frame() const noexcept override { return m_cur_frame; }
+    [[nodiscard]] uint32_t current_delay_ms() const noexcept override { return m_cur_delay_ms; }
+
+    bool seek_frame(size_t target_frame, std::vector<uint8_t>& dst_pixels) override {
+        if (!m_dec || m_info.frame_count == 0) return false;
+        target_frame %= m_info.frame_count;
+        const size_t frame_bytes = static_cast<size_t>(m_info.canvas_width) * m_info.canvas_height * 4u;
+
+        if (target_frame == m_cur_frame) return true;
+
+        if (target_frame < m_cur_frame || !WebPAnimDecoderHasMoreFrames(m_dec)) {
+            WebPAnimDecoderReset(m_dec);
+            m_prev_ts = 0;
+            uint8_t* rgba = nullptr;
+            int ts = 0;
+            for (size_t i = 0; i <= target_frame; ++i) {
+                if (!WebPAnimDecoderGetNext(m_dec, &rgba, &ts) || !rgba) return false;
+                const int dt = ts - m_prev_ts;
+                m_cur_delay_ms = static_cast<uint32_t>(dt > 16 ? dt : 100);
+                m_prev_ts = ts;
+            }
+            dst_pixels.assign(rgba, rgba + frame_bytes);
+            m_cur_frame = target_frame;
+            return true;
+        }
+
+        uint8_t* rgba = nullptr;
+        int ts = 0;
+        for (size_t i = m_cur_frame + 1u; i <= target_frame; ++i) {
+            if (!WebPAnimDecoderGetNext(m_dec, &rgba, &ts) || !rgba) return false;
+            const int dt = ts - m_prev_ts;
+            m_cur_delay_ms = static_cast<uint32_t>(dt > 16 ? dt : 100);
+            m_prev_ts = ts;
+        }
+        dst_pixels.assign(rgba, rgba + frame_bytes);
+        m_cur_frame = target_frame;
+        return true;
+    }
+
+private:
+    std::vector<uint8_t> m_bytes;
+    WebPData m_wp_data{};
+    WebPAnimDecoder* m_dec{nullptr};
+    WebPAnimInfo m_info{};
+    size_t m_cur_frame{0};
+    int m_prev_ts{0};
+    uint32_t m_cur_delay_ms{100};
+};
+
 class WebpCodec final : public IImageCodec {
 public:
     const char* name() const noexcept override { return "libwebp"; }
@@ -125,54 +218,25 @@ public:
         }
         out.original_width = static_cast<uint32_t>(feat.width);
         out.original_height = static_cast<uint32_t>(feat.height);
+        out.has_alpha = (feat.has_alpha != 0);
 
-        if (feat.has_animation && !opt.first_frame_only) {
-            WebPData wp_data{bytes.data(), bytes.size()};
-            WebPAnimDecoderOptions dec_opts{};
-            WebPAnimDecoderOptionsInit(&dec_opts);
-            dec_opts.color_mode = MODE_RGBA;
-            dec_opts.use_threads = 1;
-
-            WebPAnimDecoder* dec = WebPAnimDecoderNew(&wp_data, &dec_opts);
-            if (!dec) {
-                out.error_message = "无法创建 WebP 动图解码器";
+        if (feat.has_animation) {
+            auto stream = std::make_shared<WebpStreamDecoder>();
+            std::vector<uint8_t> first_rgba;
+            if (!stream->init(bytes, first_rgba, out.error_message)) {
                 return false;
             }
-
-            WebPAnimInfo info{};
-            if (!WebPAnimDecoderGetInfo(dec, &info) || info.canvas_width == 0 || info.canvas_height == 0) {
-                WebPAnimDecoderDelete(dec);
-                out.error_message = "无法读取 WebP 动图信息";
+            out.original_width = stream->width();
+            out.original_height = stream->height();
+            out.buffer = ktui::ImageBuffer::from_rgba8(out.original_width, out.original_height, std::move(first_rgba));
+            if (!out.buffer || !out.buffer->valid()) {
+                out.error_message = "WebP 动图缓冲区创建失败";
                 return false;
             }
-
-            std::vector<ktui::ImageFrame> frames;
-            const size_t frame_bytes = static_cast<size_t>(info.canvas_width) * info.canvas_height * 4u;
-            // Cap total animated memory at 96 MB for safety
-            const size_t max_frames = std::max<size_t>(1, (96ULL * 1024 * 1024) / std::max<size_t>(1, frame_bytes));
-
-            int prev_ts = 0;
-            while (WebPAnimDecoderHasMoreFrames(dec) && frames.size() < max_frames) {
-                uint8_t* rgba = nullptr;
-                int timestamp = 0;
-                if (!WebPAnimDecoderGetNext(dec, &rgba, &timestamp)) break;
-                ktui::ImageFrame fr{};
-                fr.pixels.assign(rgba, rgba + frame_bytes);
-                const int dt = timestamp - prev_ts;
-                fr.delay_ms = static_cast<uint32_t>(dt > 16 ? dt : 100);
-                prev_ts = timestamp;
-                frames.push_back(std::move(fr));
+            if (!opt.first_frame_only && stream->frame_count() > 1u) {
+                out.anim_stream = std::move(stream);
             }
-            WebPAnimDecoderDelete(dec);
-
-            if (frames.empty()) {
-                out.error_message = "WebP 动图不含有效帧";
-                return false;
-            }
-            out.original_width = info.canvas_width;
-            out.original_height = info.canvas_height;
-            out.buffer = ktui::ImageBuffer::from_frames(info.canvas_width, info.canvas_height, std::move(frames));
-            return out.buffer && out.buffer->valid();
+            return true;
         }
 
         int w = 0, h = 0;
@@ -842,6 +906,20 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
                     out.icc_applied = apply_icc_profile_to_buffer(
                         *out.buffer, icc.bytes, icc.hint_name, out.icc_profile_name);
                 }
+            }
+            if (!out.is_svg && out.buffer && out.buffer->valid() &&
+                out.format != ImageFormat::Jpeg && out.format != ImageFormat::RawPreview &&
+                out.format != ImageFormat::Gif && out.format != ImageFormat::WebP &&
+                !out.is_animated()) {
+                const auto& px = out.buffer->pixels;
+                bool any_alpha = false;
+                for (size_t i = 3; i < px.size(); i += 4) {
+                    if (px[i] < 255u) {
+                        any_alpha = true;
+                        break;
+                    }
+                }
+                out.has_alpha = any_alpha;
             }
             return out;
         }

@@ -60,16 +60,26 @@ void append_png_chunk(std::vector<uint8_t>& out, const char type[4], const uint8
     wr32be(out.data() + base + 8u + len, crc);
 }
 
+struct SliceRef {
+    size_t offset{0};
+    size_t size{0};
+};
+
+struct RawChunkRef {
+    char type[4];
+    size_t offset{0};
+    size_t size{0};
+};
+
 struct ApngFrameDesc {
     uint32_t width{0};
     uint32_t height{0};
     uint32_t x_offset{0};
     uint32_t y_offset{0};
-    uint16_t delay_num{0};
-    uint16_t delay_den{100};
+    uint32_t delay_ms{100};
     uint8_t dispose_op{0}; // 0=NONE, 1=BACKGROUND, 2=PREVIOUS
     uint8_t blend_op{0};   // 0=SOURCE, 1=OVER
-    std::vector<std::span<const uint8_t>> idat_slices;
+    std::vector<SliceRef> idat_slices;
 };
 
 constexpr uint8_t kDisposeBackground = 1;
@@ -91,7 +101,6 @@ void composite_frame(uint8_t* canvas, uint32_t cw, uint32_t ch,
             std::memcpy(drow, srow, static_cast<size_t>(fw) * 4u);
             continue;
         }
-        // APNG_BLEND_OP_OVER (Porter-Duff Source Over on unpremultiplied RGBA8)
         for (uint32_t x = 0; x < fw; ++x) {
             const uint8_t sr = srow[x * 4u + 0];
             const uint8_t sg = srow[x * 4u + 1];
@@ -139,33 +148,17 @@ void clear_canvas_rect(uint8_t* canvas, uint32_t cw, uint32_t ch,
     }
 }
 
-class ApngCodec final : public IImageCodec {
+// Single-canvas streaming APNG decoder: keeps only compressed APNG bytes + 1 active RGBA canvas!
+class ApngStreamDecoder final : public IAnimatedStream {
 public:
-    const char* name() const noexcept override { return "KPhoto-APNG"; }
-
-    bool supports(ImageFormat fmt, std::span<const uint8_t>) const noexcept override {
-        return fmt == ImageFormat::Apng;
-    }
-
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+    bool init(std::span<const uint8_t> bytes, bool first_frame_only, std::string& err) {
         if (bytes.size() < 33 || std::memcmp(bytes.data(), kPngSig, 8) != 0) {
-            out.error_message = "无效的 APNG 文件头";
+            err = "无效的 APNG 文件头";
             return false;
         }
 
-        std::array<uint8_t, 13> ihdr{};
         bool has_ihdr = false;
         bool has_actl = false;
-        uint32_t canvas_w = 0;
-        uint32_t canvas_h = 0;
-
-        struct RawChunk {
-            char type[4];
-            std::span<const uint8_t> data;
-        };
-        std::vector<RawChunk> shared_chunks; // PLTE, tRNS
-        std::vector<ApngFrameDesc> frame_descs;
-
         bool seen_idat = false;
         bool fctl_before_idat = false;
 
@@ -175,41 +168,44 @@ public:
             const char* type = reinterpret_cast<const char*>(bytes.data() + pos + 4);
             const size_t data_off = pos + 8;
             if (static_cast<uint64_t>(data_off) + len + 4 > bytes.size()) break;
-            std::span<const uint8_t> payload(bytes.data() + data_off, len);
 
             if (std::memcmp(type, "IHDR", 4) == 0 && len == 13) {
-                std::memcpy(ihdr.data(), payload.data(), 13);
-                canvas_w = rd32be(ihdr.data());
-                canvas_h = rd32be(ihdr.data() + 4);
+                std::memcpy(m_ihdr.data(), bytes.data() + data_off, 13);
+                m_width = rd32be(m_ihdr.data());
+                m_height = rd32be(m_ihdr.data() + 4);
                 has_ihdr = true;
             } else if (std::memcmp(type, "PLTE", 4) == 0 || std::memcmp(type, "tRNS", 4) == 0) {
-                RawChunk rc{};
+                RawChunkRef rc{};
                 std::memcpy(rc.type, type, 4);
-                rc.data = payload;
-                shared_chunks.push_back(rc);
+                rc.offset = data_off;
+                rc.size = len;
+                m_shared_chunks.push_back(rc);
             } else if (std::memcmp(type, "acTL", 4) == 0 && len == 8) {
                 has_actl = true;
             } else if (std::memcmp(type, "fcTL", 4) == 0 && len == 26) {
+                const uint8_t* p = bytes.data() + data_off;
                 ApngFrameDesc fd{};
-                fd.width = rd32be(payload.data() + 4);
-                fd.height = rd32be(payload.data() + 8);
-                fd.x_offset = rd32be(payload.data() + 12);
-                fd.y_offset = rd32be(payload.data() + 16);
-                fd.delay_num = rd16be(payload.data() + 20);
-                fd.delay_den = rd16be(payload.data() + 22);
-                if (fd.delay_den == 0) fd.delay_den = 100;
-                fd.dispose_op = payload[24];
-                fd.blend_op = payload[25];
+                fd.width = rd32be(p + 4);
+                fd.height = rd32be(p + 8);
+                fd.x_offset = rd32be(p + 12);
+                fd.y_offset = rd32be(p + 16);
+                const uint16_t dnum = rd16be(p + 20);
+                uint16_t dden = rd16be(p + 22);
+                if (dden == 0) dden = 100;
+                const double ms = (dnum == 0) ? 16.0 : (static_cast<double>(dnum) * 1000.0 / static_cast<double>(dden));
+                fd.delay_ms = static_cast<uint32_t>(std::max(16.0, std::round(ms)));
+                fd.dispose_op = p[24];
+                fd.blend_op = p[25];
                 if (!seen_idat) fctl_before_idat = true;
-                frame_descs.push_back(std::move(fd));
+                m_frames.push_back(std::move(fd));
             } else if (std::memcmp(type, "IDAT", 4) == 0) {
                 seen_idat = true;
-                if (fctl_before_idat && !frame_descs.empty()) {
-                    frame_descs.back().idat_slices.push_back(payload);
+                if (fctl_before_idat && !m_frames.empty()) {
+                    m_frames.back().idat_slices.push_back(SliceRef{data_off, len});
                 }
             } else if (std::memcmp(type, "fdAT", 4) == 0 && len > 4) {
-                if (!frame_descs.empty()) {
-                    frame_descs.back().idat_slices.push_back(payload.subspan(4));
+                if (!m_frames.empty()) {
+                    m_frames.back().idat_slices.push_back(SliceRef{data_off + 4, len - 4});
                 }
             } else if (std::memcmp(type, "IEND", 4) == 0) {
                 break;
@@ -218,92 +214,174 @@ public:
             pos = data_off + len + 4;
         }
 
-        if (!has_ihdr || !has_actl || canvas_w == 0 || canvas_h == 0 ||
-            static_cast<uint64_t>(canvas_w) * canvas_h > 64ULL * 1024ULL * 1024ULL) {
-            out.error_message = "APNG 画布尺寸或头部无效";
+        if (!has_ihdr || !has_actl || m_width == 0 || m_height == 0 ||
+            static_cast<uint64_t>(m_width) * m_height > 64ULL * 1024ULL * 1024ULL) {
+            err = "APNG 画布尺寸或头部无效";
             return false;
         }
 
-        const size_t frame_bytes = static_cast<size_t>(canvas_w) * canvas_h * 4u;
-        // Cap total animated memory at 96 MB (same safety limit as animated WebP)
-        const size_t max_frames = std::max<size_t>(1, (96ULL * 1024ULL * 1024ULL) / std::max<size_t>(1, frame_bytes));
+        // Filter out invalid/empty frame descriptors
+        m_frames.erase(std::remove_if(m_frames.begin(), m_frames.end(), [this](const ApngFrameDesc& fd) {
+            return fd.idat_slices.empty() || fd.width == 0 || fd.height == 0 ||
+                   fd.x_offset + fd.width > m_width || fd.y_offset + fd.height > m_height;
+        }), m_frames.end());
 
-        std::vector<uint8_t> canvas(frame_bytes, 0);
-        std::vector<uint8_t> prev_canvas;
-        std::vector<ktui::ImageFrame> frames;
-        frames.reserve(std::min(frame_descs.size(), max_frames));
-
-        std::vector<uint8_t> synth_png;
-
-        for (size_t i = 0; i < frame_descs.size() && frames.size() < max_frames; ++i) {
-            const auto& fd = frame_descs[i];
-            if (fd.idat_slices.empty() || fd.width == 0 || fd.height == 0 ||
-                fd.x_offset + fd.width > canvas_w || fd.y_offset + fd.height > canvas_h) {
-                continue;
-            }
-
-            // Synthesize a standalone PNG for this sub-frame
-            synth_png.clear();
-            synth_png.insert(synth_png.end(), std::begin(kPngSig), std::end(kPngSig));
-
-            std::array<uint8_t, 13> frame_ihdr = ihdr;
-            wr32be(frame_ihdr.data(), fd.width);
-            wr32be(frame_ihdr.data() + 4, fd.height);
-            append_png_chunk(synth_png, "IHDR", frame_ihdr.data(), frame_ihdr.size());
-
-            for (const auto& sc : shared_chunks) {
-                append_png_chunk(synth_png, sc.type, sc.data.data(), sc.data.size());
-            }
-            for (const auto& sl : fd.idat_slices) {
-                append_png_chunk(synth_png, "IDAT", sl.data(), sl.size());
-            }
-            append_png_chunk(synth_png, "IEND", nullptr, 0);
-
-            auto sub = ktui::ImageBuffer::load_memory(synth_png.data(), synth_png.size(), 0);
-            if (!sub || !sub->valid() || sub->width != fd.width || sub->height != fd.height) {
-                continue;
-            }
-
-            // Per APNG spec: if frame 0 specifies DISPOSE_OP_PREVIOUS, treat it as DISPOSE_OP_BACKGROUND
-            uint8_t eff_dispose = fd.dispose_op;
-            if (frames.empty() && eff_dispose == kDisposePrevious) {
-                eff_dispose = kDisposeBackground;
-            }
-            if (eff_dispose == kDisposePrevious) {
-                prev_canvas = canvas;
-            }
-
-            composite_frame(canvas.data(), canvas_w, canvas_h, sub->pixels.data(), fd);
-
-            ktui::ImageFrame out_fr{};
-            out_fr.pixels = canvas;
-            const double ms = (fd.delay_num == 0)
-                ? 16.0
-                : (static_cast<double>(fd.delay_num) * 1000.0 / static_cast<double>(fd.delay_den));
-            out_fr.delay_ms = static_cast<uint32_t>(std::max(16.0, std::round(ms)));
-            frames.push_back(std::move(out_fr));
-
-            // Apply post-frame disposal for the next frame
-            if (eff_dispose == kDisposeBackground) {
-                clear_canvas_rect(canvas.data(), canvas_w, canvas_h, fd.x_offset, fd.y_offset, fd.width, fd.height);
-            } else if (eff_dispose == kDisposePrevious && prev_canvas.size() == canvas.size()) {
-                canvas = prev_canvas;
-            }
-        }
-
-        if (frames.empty()) {
-            out.error_message = "APNG 未包含有效动画帧";
+        if (m_frames.empty()) {
+            err = "APNG 未包含有效动画帧";
             return false;
         }
 
-        out.original_width = canvas_w;
-        out.original_height = canvas_h;
-        if (frames.size() == 1) {
-            out.buffer = ktui::ImageBuffer::from_rgba8(canvas_w, canvas_h, std::move(frames[0].pixels));
+        if (first_frame_only) {
+            m_frames.resize(1);
+            m_view = bytes;
+        } else if (m_frames.size() > 1u) {
+            m_bytes.assign(bytes.begin(), bytes.end());
+            m_view = m_bytes;
         } else {
-            out.buffer = ktui::ImageBuffer::from_frames(canvas_w, canvas_h, std::move(frames));
+            m_view = bytes;
         }
-        return out.buffer && out.buffer->valid();
+        return true;
+    }
+
+    [[nodiscard]] uint32_t width() const noexcept { return m_width; }
+    [[nodiscard]] uint32_t height() const noexcept { return m_height; }
+    [[nodiscard]] size_t frame_count() const noexcept override { return m_frames.size(); }
+    [[nodiscard]] size_t current_frame() const noexcept override { return m_cur_frame; }
+    [[nodiscard]] uint32_t current_delay_ms() const noexcept override {
+        return m_frames.empty() ? 100u : m_frames[m_cur_frame % m_frames.size()].delay_ms;
+    }
+
+    bool seek_frame(size_t target_frame, std::vector<uint8_t>& dst_pixels) override {
+        if (m_frames.empty() || m_view.empty()) return false;
+        target_frame %= m_frames.size();
+        const size_t expected_bytes = static_cast<size_t>(m_width) * m_height * 4u;
+        if (dst_pixels.size() != expected_bytes) {
+            dst_pixels.assign(expected_bytes, 0u);
+            m_has_decoded = false;
+        }
+
+        if (!m_has_decoded || target_frame == 0u || target_frame < m_cur_frame) {
+            std::memset(dst_pixels.data(), 0, expected_bytes);
+            m_prev_dispose = 0;
+            m_prev_x = m_prev_y = m_prev_w = m_prev_h = 0;
+            for (size_t i = 0; i <= target_frame; ++i) {
+                if (!render_frame_onto(i, dst_pixels)) return false;
+            }
+            m_cur_frame = target_frame;
+            m_has_decoded = true;
+            return true;
+        }
+
+        if (target_frame == m_cur_frame) return true;
+
+        for (size_t i = m_cur_frame + 1u; i <= target_frame; ++i) {
+            if (!render_frame_onto(i, dst_pixels)) return false;
+        }
+        m_cur_frame = target_frame;
+        m_has_decoded = true;
+        return true;
+    }
+
+private:
+    bool render_frame_onto(size_t idx, std::vector<uint8_t>& dst_pixels) {
+        const auto& fd = m_frames[idx];
+        const size_t frame_bytes = static_cast<size_t>(m_width) * m_height * 4u;
+
+        // Apply previous frame's post-disposal before drawing this frame
+        if (idx > 0u) {
+            if (m_prev_dispose == kDisposeBackground) {
+                clear_canvas_rect(dst_pixels.data(), m_width, m_height, m_prev_x, m_prev_y, m_prev_w, m_prev_h);
+            } else if (m_prev_dispose == kDisposePrevious && m_prev_canvas.size() == frame_bytes) {
+                std::memcpy(dst_pixels.data(), m_prev_canvas.data(), frame_bytes);
+            }
+        }
+
+        uint8_t eff_dispose = fd.dispose_op;
+        if (idx == 0u && eff_dispose == kDisposePrevious) {
+            eff_dispose = kDisposeBackground;
+        }
+        if (eff_dispose == kDisposePrevious) {
+            m_prev_canvas.assign(dst_pixels.begin(), dst_pixels.end());
+        }
+
+        m_synth_png.clear();
+        m_synth_png.insert(m_synth_png.end(), std::begin(kPngSig), std::end(kPngSig));
+
+        std::array<uint8_t, 13> frame_ihdr = m_ihdr;
+        wr32be(frame_ihdr.data(), fd.width);
+        wr32be(frame_ihdr.data() + 4, fd.height);
+        append_png_chunk(m_synth_png, "IHDR", frame_ihdr.data(), frame_ihdr.size());
+
+        for (const auto& sc : m_shared_chunks) {
+            append_png_chunk(m_synth_png, sc.type, m_view.data() + sc.offset, sc.size);
+        }
+        for (const auto& sl : fd.idat_slices) {
+            append_png_chunk(m_synth_png, "IDAT", m_view.data() + sl.offset, sl.size);
+        }
+        append_png_chunk(m_synth_png, "IEND", nullptr, 0);
+
+        auto sub = ktui::ImageBuffer::load_memory(m_synth_png.data(), m_synth_png.size(), 0);
+        if (!sub || !sub->valid() || sub->width != fd.width || sub->height != fd.height) {
+            return false;
+        }
+
+        composite_frame(dst_pixels.data(), m_width, m_height, sub->pixels.data(), fd);
+        m_prev_dispose = eff_dispose;
+        m_prev_x = fd.x_offset;
+        m_prev_y = fd.y_offset;
+        m_prev_w = fd.width;
+        m_prev_h = fd.height;
+        return true;
+    }
+
+    std::array<uint8_t, 13> m_ihdr{};
+    uint32_t m_width{0};
+    uint32_t m_height{0};
+    std::vector<uint8_t> m_bytes;
+    std::span<const uint8_t> m_view;
+    std::vector<RawChunkRef> m_shared_chunks;
+    std::vector<ApngFrameDesc> m_frames;
+    std::vector<uint8_t> m_synth_png;
+    std::vector<uint8_t> m_prev_canvas;
+
+    size_t m_cur_frame{0};
+    bool m_has_decoded{false};
+    uint8_t m_prev_dispose{0};
+    uint32_t m_prev_x{0}, m_prev_y{0}, m_prev_w{0}, m_prev_h{0};
+};
+
+class ApngCodec final : public IImageCodec {
+public:
+    const char* name() const noexcept override { return "KPhoto-APNG"; }
+
+    bool supports(ImageFormat fmt, std::span<const uint8_t>) const noexcept override {
+        return fmt == ImageFormat::Apng;
+    }
+
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions& opt, DecodedImage& out) const override {
+        auto stream = std::make_shared<ApngStreamDecoder>();
+        if (!stream->init(bytes, opt.first_frame_only, out.error_message)) {
+            return false;
+        }
+
+        std::vector<uint8_t> canvas;
+        if (!stream->seek_frame(0u, canvas)) {
+            out.error_message = "APNG 首帧解码失败";
+            return false;
+        }
+
+        out.original_width = stream->width();
+        out.original_height = stream->height();
+        out.buffer = ktui::ImageBuffer::from_rgba8(out.original_width, out.original_height, std::move(canvas));
+        if (!out.buffer || !out.buffer->valid()) {
+            out.error_message = "APNG 图像缓冲区创建失败";
+            return false;
+        }
+
+        if (!opt.first_frame_only && stream->frame_count() > 1u) {
+            out.anim_stream = std::move(stream);
+        }
+        return true;
     }
 };
 

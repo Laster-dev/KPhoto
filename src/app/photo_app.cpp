@@ -99,6 +99,8 @@ void PhotoApp::set_anim_active(bool active) {
             wait_ms = 32u;
         } else if (m_canvas && m_canvas->needs_animation_tick()) {
             wait_ms = m_canvas->ms_until_next_anim_frame();
+        } else if (m_toast_timer_active) {
+            wait_ms = 120u;
         }
     }
     {
@@ -109,6 +111,16 @@ void PhotoApp::set_anim_active(bool active) {
         ++m_anim_wake_seq;
     }
     m_anim_cv.notify_one();
+}
+
+void PhotoApp::show_toast(const std::string& message) {
+    if (message.empty()) return;
+    m_toast_text.set(message);
+    m_toast_visible.set(true);
+    m_toast_timer_active = true;
+    m_toast_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1600);
+    set_anim_active(true);
+    if (m_win) m_win->request_redraw();
 }
 
 int PhotoApp::slideshow_interval_ms() const noexcept {
@@ -258,6 +270,7 @@ void PhotoApp::trigger_save_as_dialog() {
     opt.title = "另存为 - KPhoto";
     opt.filters = {
         {"PNG 图像", "*.png"},
+        {"JPEG 图像", "*.jpg;*.jpeg"},
         {"BMP 位图", "*.bmp"},
     };
     if (!m_current_path.empty()) {
@@ -275,10 +288,14 @@ void PhotoApp::trigger_save_as_dialog() {
         opt.default_name = "image.png";
     }
 
-    ktui::FileDialog::save_file(opt, [img](const ktui::FileDialogResult& res) {
+    ktui::FileDialog::save_file(opt, [this, img](const ktui::FileDialogResult& res) {
         if (!res.accepted || res.paths.empty()) return;
         std::string err;
-        (void)save_image_to_file(*img->buffer, res.first_path(), &err);
+        if (save_image_to_file(*img->buffer, res.first_path(), &err)) {
+            show_toast("已保存至 " + extract_file_name(res.first_path()));
+        } else {
+            show_toast(err.empty() ? "保存失败" : ("保存失败：" + err));
+        }
     });
 }
 
@@ -534,6 +551,7 @@ void PhotoApp::apply_active_crop() {
         m_snap.dimensions_text = dbuf;
         m_snap.crop_active = false;
         sync_chrome();
+        show_toast("已裁剪为 " + std::string(dbuf) + "（Ctrl+S 另存为）");
     }
 }
 
@@ -570,10 +588,16 @@ void PhotoApp::trigger_rename_dialog() {
             while (!next_name.empty() && (next_name.front() == ' ' || next_name.front() == '\t')) next_name.erase(next_name.begin());
             while (!next_name.empty() && (next_name.back() == ' ' || next_name.back() == '\t')) next_name.pop_back();
             if (next_name.empty() || next_name == cur_name) return;
-            if (next_name.find('\\') != std::string::npos || next_name.find('/') != std::string::npos) return;
+            if (next_name.find('\\') != std::string::npos || next_name.find('/') != std::string::npos) {
+                show_toast("文件名不能包含路径分隔符");
+                return;
+            }
 
             const std::string new_path = dir + next_name;
-            if (!rename_file_utf8(m_current_path, new_path)) return;
+            if (!rename_file_utf8(m_current_path, new_path)) {
+                show_toast("重命名失败（目标已存在或无权限）");
+                return;
+            }
 
             ktui::Application::post_task_if_alive([this, new_path, next_name]() {
                 m_current_path = new_path;
@@ -593,6 +617,7 @@ void PhotoApp::trigger_rename_dialog() {
                 const bool list_changed = m_filmstrip && m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
                 update_filmstrip_visibility(list_changed);
                 sync_chrome();
+                show_toast("已重命名为 " + next_name);
             });
         })
         .show(m_win.get());
@@ -761,9 +786,19 @@ ChromeActions PhotoApp::build_chrome_actions() {
     };
     a.on_toggle_slideshow = [this]() { set_slideshow_active(!m_snap.slideshow_active); };
     a.on_save_as = [this]() { trigger_save_as_dialog(); };
-    a.on_copy_image = [this]() { (void)copy_image_to_clipboard(m_canvas->image().get()); };
+    a.on_copy_image = [this]() {
+        if (copy_image_to_clipboard(m_canvas->image().get())) {
+            show_toast("已复制图像到剪贴板");
+        }
+    };
     a.on_paste_image = [this]() { paste_clipboard_image(); };
-    a.on_set_wallpaper = [this]() { (void)set_desktop_wallpaper(m_canvas->image().get(), m_current_path); };
+    a.on_set_wallpaper = [this]() {
+        if (set_desktop_wallpaper(m_canvas->image().get(), m_current_path)) {
+            show_toast("已设为桌面壁纸");
+        } else {
+            show_toast("设置桌面壁纸失败");
+        }
+    };
     a.on_rename_file = [this]() { trigger_rename_dialog(); };
     a.on_delete_file = [this]() { delete_current_file(); };
     a.on_set_sort = [this](int by, bool asc) {
@@ -807,7 +842,10 @@ ChromeActions PhotoApp::build_chrome_actions() {
     a.on_toggle_info = [this](bool on) { toggle_info_dialog(on); };
     a.on_toggle_fullscreen = [this](bool on) { set_fullscreen(on); };
     a.on_copy_path = [this]() {
-        if (!m_current_path.empty()) ktui::Clipboard::set_text(m_current_path);
+        if (!m_current_path.empty()) {
+            ktui::Clipboard::set_text(m_current_path);
+            show_toast("已复制文件路径");
+        }
     };
     a.on_reveal_in_explorer = [this]() { reveal_file_in_os(m_current_path); };
     a.on_open_settings = [this]() { set_settings_page(true); };
@@ -1105,6 +1143,26 @@ void PhotoApp::build_window_content() {
         }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_is_loading)
     }.alignment(ktui::Alignment::center());
 
+    ktui::WidgetPtr toast_overlay = ktui::Align {
+        ktui::Visibility {
+            ktui::Box {
+                ktui::Box {
+                    ktui::Text("")
+                        .font_size(12.5f)
+                        .bind(m_toast_text, [](ktui::RenderText& t, const std::string& s) {
+                            t.set_text(s);
+                        })
+                }
+                .padding(7.0f, 14.0f)
+                .corner_radius(8.0f)
+                .background(ktui::Color{0.10f, 0.11f, 0.13f, 0.88f})
+            }.padding(12.0f, 0.0f, 0.0f, 0.0f)
+        }
+        .visible(false)
+        .animate_slide(ktui::Vec2{0.0f, -12.0f})
+        .bind(&ktui::RenderVisibility::set_visible, m_toast_visible)
+    }.alignment(ktui::Alignment::top_center());
+
     ktui::WidgetPtr settings_page = ktui::Visibility {
         build_settings_page(m_settings)
     }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_in_settings_state);
@@ -1116,6 +1174,7 @@ void PhotoApp::build_window_content() {
                 ktui::ZStack {
                     std::move(viewer_page),
                     std::move(loading_overlay),
+                    std::move(toast_overlay),
                     std::move(settings_page)
                 }
                 .fit(ktui::StackFit::Expand)
@@ -1153,16 +1212,21 @@ void PhotoApp::start_background_tickers() {
                     set_filmstrip_revealed(false);
                     redraw = true;
                 }
+                if (m_toast_timer_active && std::chrono::steady_clock::now() >= m_toast_deadline) {
+                    m_toast_timer_active = false;
+                    m_toast_visible.set(false);
+                    redraw = true;
+                }
                 if (redraw && m_win) {
                     m_win->request_redraw();
                 }
                 const bool anim_on = (m_canvas && m_canvas->needs_animation_tick());
-                if (!anim_on && !m_hide_timer_active) {
+                if (!anim_on && !m_hide_timer_active && !m_toast_timer_active) {
                     set_anim_active(false);
                 } else {
                     const uint32_t next_wait = m_hide_timer_active
                         ? 32u
-                        : m_canvas->ms_until_next_anim_frame();
+                        : (anim_on ? m_canvas->ms_until_next_anim_frame() : 120u);
                     std::lock_guard<std::mutex> lk(m_anim_mtx);
                     m_anim_wait_ms = next_wait;
                 }
@@ -1328,7 +1392,8 @@ int PhotoApp::run(int argc, char** argv) {
         if (!hex.empty()) {
             ktui::Clipboard::set_text(hex);
             m_snap.eyedropper_text = "已复制 " + hex;
-            sync_chrome();
+            if (m_bottom_bar) m_bottom_bar->update(m_snap);
+            show_toast("已复制色值 " + hex);
         }
     });
 

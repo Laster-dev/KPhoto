@@ -98,7 +98,23 @@ private:
     [[nodiscard]] bool sample_pixel_at(ktui::PointF local_pos,
                                        uint32_t& out_x, uint32_t& out_y,
                                        uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) const noexcept;
+    enum class CropDragMode : uint8_t {
+        None = 0,
+        Create,
+        Move,
+        ResizeTL,
+        ResizeTR,
+        ResizeBL,
+        ResizeBR,
+        ResizeL,
+        ResizeR,
+        ResizeT,
+        ResizeB,
+    };
+
     [[nodiscard]] ktui::PointF canvas_to_image_px(ktui::PointF local_pos) const noexcept;
+    [[nodiscard]] CropDragMode hit_test_crop_handle(ktui::PointF local_pos) const noexcept;
+    [[nodiscard]] ktui::CursorShape cursor_for_crop_mode(CropDragMode mode) const noexcept;
     void update_crop_rect_from_drag(ktui::PointF cur_px) noexcept;
     void zoom_at_point(float target_scale, ktui::PointF local_anchor);
     void clamp_pan() noexcept;
@@ -130,8 +146,10 @@ private:
     bool m_crop_active{false};
     bool m_crop_dragging{false};
     bool m_crop_has_rect{false};
+    CropDragMode m_crop_drag_mode{CropDragMode::None};
     float m_crop_aspect{0.0f};
     ktui::PointF m_crop_anchor_px{0.0f, 0.0f};
+    ktui::Rect m_crop_orig_rect_px{};
     ktui::Rect m_crop_rect_px{};
 
     std::function<void(float)> m_on_zoom_changed;

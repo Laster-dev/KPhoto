@@ -258,26 +258,25 @@ void test_apng(const kphoto::CodecRegistry& codecs) {
     CHECK(img.format == kphoto::ImageFormat::Apng, "APNG format detected");
     CHECK(img.codec_name == "KPhoto-APNG", "APNG codec used");
     CHECK(img.is_animated(), "APNG is animated");
-    CHECK(img.frame_count() == 2, "APNG has 2 frames");
-    if (img.ok() && img.frame_count() == 2) {
-        const auto& f0 = img.buffer->frames[0];
-        const auto& f1 = img.buffer->frames[1];
-        CHECK(f0.delay_ms == 50, "APNG frame 0 delay == 50ms");
-        CHECK(f1.delay_ms == 100, "APNG frame 1 delay == 100ms");
+    CHECK(img.frame_count() == 2 && img.anim_stream != nullptr, "APNG has 2 streaming frames");
+    if (img.ok() && img.anim_stream && img.frame_count() == 2) {
+        CHECK(img.anim_stream->current_delay_ms() == 50, "APNG frame 0 delay == 50ms");
         // Frame 0 pixel (0,0) should be pure red
-        CHECK(f0.pixels[0] == 255 && f0.pixels[1] == 0 && f0.pixels[2] == 0 && f0.pixels[3] == 255,
+        CHECK(img.buffer->pixels[0] == 255 && img.buffer->pixels[1] == 0 && img.buffer->pixels[2] == 0 && img.buffer->pixels[3] == 255,
               "APNG frame 0 pixel is pure red");
+        CHECK(img.anim_stream->seek_frame(1, img.buffer->pixels), "APNG seek_frame(1) succeeded");
+        CHECK(img.anim_stream->current_delay_ms() == 100, "APNG frame 1 delay == 100ms");
         // Frame 1 pixel (0,0) outside sub-rect stays red
-        CHECK(f1.pixels[0] == 255 && f1.pixels[1] == 0 && f1.pixels[3] == 255,
+        CHECK(img.buffer->pixels[0] == 255 && img.buffer->pixels[1] == 0 && img.buffer->pixels[3] == 255,
               "APNG frame 1 outside sub-rect stays red");
         // Frame 1 pixel (3,3) inside sub-rect is green(a=128) OVER red(a=255) -> R~127, G~128, B=0, A=255
         const size_t idx = (3u * 8u + 3u) * 4u;
-        CHECK(std::abs(static_cast<int>(f1.pixels[idx + 0]) - 127) <= 2 &&
-              std::abs(static_cast<int>(f1.pixels[idx + 1]) - 128) <= 2 &&
-              f1.pixels[idx + 2] == 0 && f1.pixels[idx + 3] == 255,
+        CHECK(std::abs(static_cast<int>(img.buffer->pixels[idx + 0]) - 127) <= 2 &&
+              std::abs(static_cast<int>(img.buffer->pixels[idx + 1]) - 128) <= 2 &&
+              img.buffer->pixels[idx + 2] == 0 && img.buffer->pixels[idx + 3] == 255,
               "APNG frame 1 alpha OVER compositing accurate");
     }
-    std::printf("[PASS] APNG multi-frame alpha compositing\n");
+    std::printf("[PASS] APNG single-canvas streaming & alpha compositing\n");
 }
 
 #if defined(KPHOTO_HAS_LIBJPEG_TURBO)
@@ -690,7 +689,17 @@ void test_image_encoder_roundtrip(const kphoto::CodecRegistry& codecs) {
               bmp_dec.buffer->pixels[14] == 230,
               "BMP bottom-right pixel exact match");
     }
-    std::printf("[PASS] PNG (RGBA + opaque RGB) & BMP 32-bit encoder round-trip\n");
+    CHECK(!bmp_dec.has_alpha, "Opaque BMP auto-detected as has_alpha == false");
+
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+    std::vector<uint8_t> jpg_bytes;
+    CHECK(kphoto::encode_jpeg_to_memory(*rgb_src, 95, jpg_bytes) && jpg_bytes.size() > 32,
+          "JPEG encoding succeeded");
+    auto jpg_dec = codecs.decode_memory(jpg_bytes, "encoded.jpg");
+    CHECK(jpg_dec.ok() && jpg_dec.original_width == 2 && jpg_dec.original_height == 2 && !jpg_dec.has_alpha,
+          "JPEG round-trip decoded 2x2 opaque");
+#endif
+    std::printf("[PASS] PNG (RGBA + opaque RGB), JPEG & BMP 32-bit encoder round-trip\n");
 }
 
 #if defined(KPHOTO_HAS_HEIF_AVIF)

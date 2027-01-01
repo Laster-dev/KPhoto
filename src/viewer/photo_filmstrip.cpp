@@ -31,7 +31,7 @@ size_t active_pixel_bytes_of(const ktui::ImageBuffer& img) noexcept {
 
 PhotoFilmstrip::PhotoFilmstrip(const CodecRegistry* codecs)
     : m_codecs(codecs) {
-    m_worker = std::thread([this]() { worker_loop(); });
+    // Worker thread is lazily spawned on first set_decoding_enabled(true) for zero idle overhead
 }
 
 PhotoFilmstrip::~PhotoFilmstrip() {
@@ -141,6 +141,11 @@ void PhotoFilmstrip::set_decoding_enabled(bool enabled) {
     if (m_decoding_enabled == enabled) return;
     m_decoding_enabled = enabled;
     if (enabled) {
+        if (!m_worker.joinable()) {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_stop = false;
+            m_worker = std::thread([this]() { worker_loop(); });
+        }
         enqueue_thumbnails_around(m_selected_idx.get());
     } else {
         std::lock_guard<std::mutex> lk(m_mtx);

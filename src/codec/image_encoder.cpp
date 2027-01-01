@@ -9,6 +9,11 @@
 #include <zlib.h>
 #endif
 
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+#include <csetjmp>
+#include <jpeglib.h>
+#endif
+
 #if defined(_WIN32)
 #include <Windows.h>
 #endif
@@ -239,6 +244,82 @@ bool encode_bmp_to_memory(const ktui::ImageBuffer& img, std::vector<uint8_t>& ou
     return true;
 }
 
+bool encode_jpeg_to_memory(const ktui::ImageBuffer& img, int quality, std::vector<uint8_t>& out) {
+    out.clear();
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+    const uint8_t* src = active_pixels_of(img);
+    if (!src || img.width == 0 || img.height == 0) return false;
+    const uint64_t pixel_count = static_cast<uint64_t>(img.width) * static_cast<uint64_t>(img.height);
+    if (pixel_count == 0 || pixel_count * 4ULL > active_pixel_bytes_of(img)) return false;
+
+    struct JpegEncErr {
+        jpeg_error_mgr pub;
+        std::jmp_buf jb;
+    };
+    JpegEncErr jerr{};
+    jpeg_compress_struct cinfo{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = [](j_common_ptr c) {
+        auto* e = reinterpret_cast<JpegEncErr*>(c->err);
+        std::longjmp(e->jb, 1);
+    };
+
+    unsigned char* mem_buf = nullptr;
+    unsigned long mem_size = 0;
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_compress(&cinfo);
+        if (mem_buf) std::free(mem_buf);
+        return false;
+    }
+
+    jpeg_create_compress(&cinfo);
+    jpeg_mem_dest(&cinfo, &mem_buf, &mem_size);
+    cinfo.image_width = img.width;
+    cinfo.image_height = img.height;
+    cinfo.input_components = 3;
+    cinfo.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, std::clamp(quality, 1, 100), TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+
+    std::vector<uint8_t> rgb_row(static_cast<size_t>(img.width) * 3u);
+    while (cinfo.next_scanline < cinfo.image_height) {
+        const uint8_t* srow = src + static_cast<size_t>(cinfo.next_scanline) * static_cast<size_t>(img.width) * 4u;
+        for (uint32_t x = 0; x < img.width; ++x) {
+            const uint8_t a = srow[x * 4u + 3u];
+            if (a == 255u) {
+                rgb_row[x * 3u + 0u] = srow[x * 4u + 0u];
+                rgb_row[x * 3u + 1u] = srow[x * 4u + 1u];
+                rgb_row[x * 3u + 2u] = srow[x * 4u + 2u];
+            } else {
+                // Blend transparent pixels onto white background for JPEG
+                const uint32_t inv = 255u - a;
+                rgb_row[x * 3u + 0u] = static_cast<uint8_t>((srow[x * 4u + 0u] * a + 255u * inv) / 255u);
+                rgb_row[x * 3u + 1u] = static_cast<uint8_t>((srow[x * 4u + 1u] * a + 255u * inv) / 255u);
+                rgb_row[x * 3u + 2u] = static_cast<uint8_t>((srow[x * 4u + 2u] * a + 255u * inv) / 255u);
+            }
+        }
+        JSAMPROW rp = rgb_row.data();
+        jpeg_write_scanlines(&cinfo, &rp, 1);
+    }
+
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+
+    if (mem_buf && mem_size > 0) {
+        out.assign(mem_buf, mem_buf + mem_size);
+        std::free(mem_buf);
+        return true;
+    }
+    if (mem_buf) std::free(mem_buf);
+    return false;
+#else
+    (void)img;
+    (void)quality;
+    return false;
+#endif
+}
+
 bool save_image_to_file(const ktui::ImageBuffer& img,
                         const std::string& utf8_path,
                         std::string* error_out) {
@@ -262,6 +343,8 @@ bool save_image_to_file(const ktui::ImageBuffer& img,
     bool ok = false;
     if (ext == "bmp") {
         ok = encode_bmp_to_memory(img, encoded);
+    } else if (ext == "jpg" || ext == "jpeg") {
+        ok = encode_jpeg_to_memory(img, 92, encoded);
     } else {
         ok = encode_png_to_memory(img, encoded);
     }

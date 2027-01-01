@@ -1,0 +1,13 @@
+if (TARGET zlibstatic)
+    set(ZLIB_FOUND TRUE)
+    set(ZLIB_INCLUDE_DIRS "${zlib_SOURCE_DIR}" "${zlib_BINARY_DIR}")
+    set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR}")
+    set(ZLIB_LIBRARIES zlibstatic)
+    set(ZLIB_VERSION_STRING "1.3.1")
+    if (NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB ALIAS zlibstatic)
+    endif()
+    return()
+endif()
+
+include("${CMAKE_ROOT}/Modules/FindZLIB.cmake")

@@ -14,6 +14,8 @@ struct ChromeActions {
     std::function<void()> on_open;
     std::function<void()> on_prev;
     std::function<void()> on_next;
+    std::function<void()> on_prev_page;
+    std::function<void()> on_next_page;
     std::function<void()> on_zoom_out;
     std::function<void()> on_zoom_in;
     std::function<void()> on_zoom_fit;
@@ -32,10 +34,12 @@ struct ChromeSnapshot {
     std::string file_name{"KPhoto"};
     std::string dimensions_text;   // e.g. "1920 × 1080"
     std::string index_text;        // e.g. "3 / 18"
+    std::string page_text;         // e.g. "第 1 / 5 页" (for multi-page TIFF)
     std::string zoom_text{"100%"};
     bool has_image{false};
     bool can_navigate{false};
     bool can_rotate{false};
+    bool is_multipage{false};
     bool info_open{false};
     bool is_fullscreen{false};
     bool in_settings{false};
@@ -127,6 +131,8 @@ private:
     ChromeSnapshot m_snap;
     std::vector<Btn> m_btns;
     float m_dims_x{16.0f};
+    float m_page_text_x{0.0f};
+    bool m_show_page_controls{false};
     int m_hovered{-1};
     int m_pressed{-1};
     ktui::TapGestureRecognizer m_tap{nullptr};

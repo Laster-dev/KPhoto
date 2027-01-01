@@ -1,0 +1,12 @@
+if (TARGET jpeg-static)
+    set(JPEG_FOUND TRUE)
+    set(JPEG_INCLUDE_DIRS "${KPHOTO_JPEG_INCLUDE_DIR}")
+    set(JPEG_INCLUDE_DIR "${KPHOTO_JPEG_INCLUDE_DIR}")
+    set(JPEG_LIBRARIES jpeg-static)
+    if (NOT TARGET JPEG::JPEG)
+        add_library(JPEG::JPEG ALIAS jpeg-static)
+    endif()
+    return()
+endif()
+
+include("${CMAKE_ROOT}/Modules/FindJPEG.cmake")

@@ -83,6 +83,17 @@ ktui::WidgetPtr build_info_dialog_content(const kphoto::DecodedImage* img, const
         if (img->is_animated()) {
             rows.push_back(make_row("动画帧数", std::to_string(img->frame_count()) + " 帧"));
         }
+        if (img->is_multipage()) {
+            rows.push_back(make_row("当前页码",
+                "第 " + std::to_string(img->current_page + 1) + " / " + std::to_string(img->page_count()) + " 页"));
+        }
+        if (!img->icc_profile_name.empty()) {
+            std::string icc_text = img->icc_profile_name;
+            if (img->icc_applied) {
+                icc_text += " → sRGB";
+            }
+            rows.push_back(make_row("色彩配置", icc_text));
+        }
         if (!full_path.empty()) {
             rows.push_back(make_row("文件路径", full_path));
         }
@@ -264,8 +275,16 @@ int main(int argc, char** argv) {
                     char dbuf[48];
                     std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
                     snap.dimensions_text = dbuf;
+                    snap.is_multipage = decoded->is_multipage();
+                    if (snap.is_multipage) {
+                        snap.page_text = "第 " + std::to_string(decoded->current_page + 1) + " / " + std::to_string(decoded->page_count()) + " 页";
+                    } else {
+                        snap.page_text.clear();
+                    }
                 } else {
                     snap.dimensions_text.clear();
+                    snap.is_multipage = false;
+                    snap.page_text.clear();
                 }
                 if (navigator.count() > 1) {
                     snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
@@ -344,6 +363,18 @@ int main(int argc, char** argv) {
     actions.on_next = [&]() {
         if (navigator.has_next()) open_image_file(navigator.step(1), false);
     };
+    auto step_tiff_page = [&](int delta) {
+        if (!canvas->step_page(delta)) return;
+        if (canvas->image() && canvas->image()->ok()) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u", canvas->image()->original_width, canvas->image()->original_height);
+            snap.dimensions_text = dbuf;
+            snap.page_text = "第 " + std::to_string(canvas->image()->current_page + 1) + " / " + std::to_string(canvas->image()->page_count()) + " 页";
+            sync_chrome();
+        }
+    };
+    actions.on_prev_page = [&]() { step_tiff_page(-1); };
+    actions.on_next_page = [&]() { step_tiff_page(1); };
     actions.on_zoom_out = [&]() { canvas->zoom_out(); };
     actions.on_zoom_in = [&]() { canvas->zoom_in(); };
     actions.on_zoom_fit = [&]() { canvas->zoom_fit(); };
@@ -484,6 +515,14 @@ int main(int argc, char** argv) {
     });
     fm.register_shortcut({ktui::LogicalKey::arrow_right}, [&]() {
         if (navigator.has_next()) { open_image_file(navigator.step(1), false); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::page_up}, [&]() {
+        if (snap.is_multipage) { actions.on_prev_page(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::page_down}, [&]() {
+        if (snap.is_multipage) { actions.on_next_page(); return true; }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('o'), true}, [&]() {
@@ -636,7 +675,7 @@ int main(int argc, char** argv) {
                                 .description("基于 KerneTile Pure-GDI 16×16 瓦片光栅器，零 D3D12 依赖")
                                 .is_nested(true),
                             ktui::SettingsCard("内置跨平台解码器")
-                                .description("支持 JPEG / PNG / WebP(含动图) / GIF / BMP / QOI / ICO / SVG / TGA / PSD / HDR / RAW 预览")
+                                .description("支持 JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF(多页) / PSD / HDR / TGA / DDS / PNM / QOI / ICO / SVG / RAW 与 skcms ICC")
                                 .is_nested(true)
                         })
                 }

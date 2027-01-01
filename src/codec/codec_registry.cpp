@@ -1,5 +1,11 @@
 #include "codec_registry.hpp"
+#include "apng_codec.hpp"
+#include "classic_codecs.hpp"
 #include "exif_parser.hpp"
+#include "heif_avif_codec.hpp"
+#include "icc_profile.hpp"
+#include "jpeg_turbo_codec.hpp"
+#include "tiff_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -435,6 +441,12 @@ public:
             out.error_message = "该 RAW 文件中未找到内嵌 JPEG 预览流";
             return false;
         }
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+        std::string turbo_err;
+        if (decode_jpeg_turbo_memory(jpeg, opt.max_dimension, out.buffer, out.original_width, out.original_height, turbo_err)) {
+            return true;
+        }
+#endif
         out.buffer = ktui::ImageBuffer::load_memory(jpeg.data(), jpeg.size(), opt.max_dimension);
         if (!out.buffer || !out.buffer->valid()) {
             out.error_message = "RAW 内嵌预览解码失败";
@@ -490,7 +502,7 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
     }
     if (bytes.size() >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' &&
         bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
-        return ImageFormat::Png;
+        return is_apng_stream(bytes) ? ImageFormat::Apng : ImageFormat::Png;
     }
     if (bytes.size() >= 12 && std::memcmp(bytes.data(), "RIFF", 4) == 0 &&
         std::memcmp(bytes.data() + 8, "WEBP", 4) == 0) {
@@ -515,11 +527,36 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
     if (bytes.size() >= 4 && std::memcmp(bytes.data(), "8BPS", 4) == 0) {
         return ImageFormat::Psd;
     }
+    if (bytes.size() >= 4 && std::memcmp(bytes.data(), "DDS ", 4) == 0) {
+        return ImageFormat::Dds;
+    }
+    if (bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0) {
+        const uint32_t box_sz = rd32be(bytes.data());
+        const size_t scan_end = std::min<size_t>(bytes.size(), std::max<size_t>(12u, std::min<size_t>(box_sz, 256u)));
+        bool is_avif = false;
+        bool is_heif = false;
+        auto check_brand = [&](const uint8_t* b) {
+            if (std::memcmp(b, "avif", 4) == 0 || std::memcmp(b, "avis", 4) == 0) {
+                is_avif = true;
+            } else if (std::memcmp(b, "heic", 4) == 0 || std::memcmp(b, "heix", 4) == 0 ||
+                       std::memcmp(b, "hevc", 4) == 0 || std::memcmp(b, "hevx", 4) == 0 ||
+                       std::memcmp(b, "heim", 4) == 0 || std::memcmp(b, "heis", 4) == 0 ||
+                       std::memcmp(b, "mif1", 4) == 0 || std::memcmp(b, "msf1", 4) == 0) {
+                is_heif = true;
+            }
+        };
+        check_brand(bytes.data() + 8);
+        for (size_t off = 16; off + 4 <= scan_end; off += 4) {
+            check_brand(bytes.data() + off);
+        }
+        if (is_avif) return ImageFormat::Avif;
+        if (is_heif) return ImageFormat::Heif;
+    }
     if (bytes.size() >= 10 &&
         (std::memcmp(bytes.data(), "#?RADIANCE", 10) == 0 || std::memcmp(bytes.data(), "#?RGBE", 6) == 0)) {
         return ImageFormat::Hdr;
     }
-    if (bytes.size() >= 3 && bytes[0] == 'P' && bytes[1] >= '1' && bytes[1] <= '6' &&
+    if (bytes.size() >= 3 && bytes[0] == 'P' && bytes[1] >= '1' && bytes[1] <= '7' &&
         (bytes[2] == '\n' || bytes[2] == '\r' || bytes[2] == ' ' || bytes[2] == '\t')) {
         return ImageFormat::Pnm;
     }
@@ -537,13 +574,16 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
             return ImageFormat::Svg;
         }
     }
-    // TIFF-based camera RAW vs TIFF
+    // TIFF-based camera RAW vs TIFF (includes BigTIFF 0x002B)
     if (bytes.size() >= 8) {
         const bool tiff_le = (bytes[0] == 'I' && bytes[1] == 'I' &&
                               ((bytes[2] == 0x2A && bytes[3] == 0x00) ||
+                               (bytes[2] == 0x2B && bytes[3] == 0x00) ||
                                (bytes[2] == 'R' && bytes[3] == 'O') ||
                                (bytes[2] == 0x55 && bytes[3] == 0x00)));
-        const bool tiff_be = (bytes[0] == 'M' && bytes[1] == 'M' && bytes[2] == 0x00 && bytes[3] == 0x2A);
+        const bool tiff_be = (bytes[0] == 'M' && bytes[1] == 'M' &&
+                              ((bytes[2] == 0x00 && bytes[3] == 0x2A) ||
+                               (bytes[2] == 0x00 && bytes[3] == 0x2B)));
         const bool fuji_raf = (bytes.size() >= 16 && std::memcmp(bytes.data(), "FUJIFILMCCD-RAW", 15) == 0);
         if (fuji_raf || ((tiff_le || tiff_be) && is_raw_extension(ext))) {
             return ImageFormat::RawPreview;
@@ -649,9 +689,18 @@ std::shared_ptr<ktui::ImageBuffer> rotate_image_90(const ktui::ImageBuffer& src,
 
 // ==================== CodecRegistry ====================
 CodecRegistry::CodecRegistry() {
+    register_codec(create_jpeg_turbo_codec());
 #if defined(KPHOTO_HAS_WEBP)
     register_codec(std::make_unique<WebpCodec>());
 #endif
+    register_codec(create_apng_codec());
+    register_codec(create_tiff_codec());
+    register_codec(create_heif_avif_codec());
+    register_codec(create_tga_codec());
+    register_codec(create_pnm_codec());
+    register_codec(create_hdr_codec());
+    register_codec(create_psd_codec());
+    register_codec(create_dds_codec());
     register_codec(std::make_unique<QoiCodec>());
     register_codec(std::make_unique<IcoCodec>());
     register_codec(std::make_unique<SvgCodec>());
@@ -701,10 +750,23 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
         if (!codec->supports(out.format, header)) continue;
         if (codec->decode(bytes, out.format, opt, out)) {
             out.codec_name = codec->name();
-            if (opt.apply_exif_rotation && !out.is_svg && out.buffer && out.exif.orientation > 1) {
+            const bool codec_handles_orientation =
+                (out.format == ImageFormat::Tiff || out.format == ImageFormat::Heif || out.format == ImageFormat::Avif);
+            if (opt.apply_exif_rotation && !out.is_svg && out.buffer &&
+                !codec_handles_orientation && out.exif.orientation > 1) {
                 apply_exif_orientation(*out.buffer, out.exif.orientation);
                 out.original_width = out.buffer->width;
                 out.original_height = out.buffer->height;
+            }
+            const bool codec_handles_icc =
+                (out.format == ImageFormat::Tiff || out.format == ImageFormat::Heif ||
+                 out.format == ImageFormat::Avif || out.format == ImageFormat::Psd);
+            if (opt.apply_icc_profile && !out.is_svg && out.buffer && !codec_handles_icc) {
+                ExtractedIcc icc = extract_icc_profile(bytes, out.format);
+                if (!icc.bytes.empty() || !icc.hint_name.empty()) {
+                    out.icc_applied = apply_icc_profile_to_buffer(
+                        *out.buffer, icc.bytes, icc.hint_name, out.icc_profile_name);
+                }
             }
             return out;
         }
@@ -718,8 +780,10 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
 
 bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept {
     static constexpr const char* kExts[] = {
-        "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "dib",
-        "qoi", "ico", "cur", "svg", "tga", "psd", "hdr", "ppm", "pgm", "pbm", "pnm",
+        "jpg", "jpeg", "jpe", "png", "apng", "webp", "gif", "bmp", "dib",
+        "heic", "heif", "hif", "avif",
+        "tif", "tiff", "qoi", "ico", "cur", "svg",
+        "tga", "psd", "hdr", "ppm", "pgm", "pbm", "pnm", "pam", "dds",
         "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "pef", "srw", "raf"
     };
     for (const char* e : kExts) {
@@ -730,10 +794,10 @@ bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept 
 
 std::vector<ktui::FileFilter> CodecRegistry::file_dialog_filters() {
     return {
-        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.png;*.webp;*.gif;*.bmp;*.dib;*.qoi;*.ico;*.cur;*.svg;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
-        {"常见图片 (JPEG / PNG / WebP / GIF / BMP)", "*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp"},
-        {"矢量与图标 (SVG / ICO / CUR / QOI)", "*.svg;*.ico;*.cur;*.qoi"},
-        {"相机 RAW 预览 (CR2 / NEF / ARW / DNG)", "*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.raf"},
+        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.png;*.apng;*.webp;*.gif;*.bmp;*.dib;*.heic;*.heif;*.hif;*.avif;*.tif;*.tiff;*.qoi;*.ico;*.cur;*.svg;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.dds;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
+        {"常见与现代图片 (JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF)", "*.jpg;*.jpeg;*.jpe;*.png;*.apng;*.webp;*.heic;*.heif;*.hif;*.avif;*.gif;*.bmp;*.tif;*.tiff"},
+        {"设计 / 3D / 纹理 (PSD / HDR / TGA / DDS / PNM / QOI / SVG / ICO)", "*.psd;*.hdr;*.tga;*.dds;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.qoi;*.svg;*.ico;*.cur"},
+        {"相机 RAW 预览 (CR2 / NEF / ARW / DNG)", "*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
         {"所有文件", "*.*"},
     };
 }

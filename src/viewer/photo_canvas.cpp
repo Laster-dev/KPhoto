@@ -156,6 +156,9 @@ void RenderPhotoCanvas::rotate_90(bool clockwise) {
     auto rotated = rotate_image_90(*m_image->buffer, clockwise);
     if (!rotated) return;
     m_image->buffer = std::move(rotated);
+    if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
+        m_image->pages[m_image->current_page] = m_image->buffer;
+    }
     m_image->original_width = m_image->buffer->width;
     m_image->original_height = m_image->buffer->height;
     m_last_anim_frame = 0;
@@ -168,6 +171,36 @@ void RenderPhotoCanvas::rotate_90(bool clockwise) {
     }
     mark_needs_paint();
     notify_zoom();
+}
+
+bool RenderPhotoCanvas::set_page(size_t page_index) {
+    if (!m_image || !m_image->is_multipage()) return false;
+    if (page_index >= m_image->pages.size() || page_index == m_image->current_page) return false;
+    auto& page_buf = m_image->pages[page_index];
+    if (!page_buf || !page_buf->valid()) return false;
+
+    m_image->current_page = page_index;
+    m_image->buffer = page_buf;
+    m_image->original_width = page_buf->width;
+    m_image->original_height = page_buf->height;
+    m_last_anim_frame = 0;
+    m_anim_revision = 0;
+    if (m_fit_mode) {
+        m_pan = {0.0f, 0.0f};
+        m_scale = compute_fit_scale();
+    } else {
+        clamp_pan();
+    }
+    mark_needs_paint();
+    notify_zoom();
+    return true;
+}
+
+bool RenderPhotoCanvas::step_page(int delta) {
+    if (!m_image || !m_image->is_multipage()) return false;
+    const int n = static_cast<int>(m_image->pages.size());
+    const int next = ((static_cast<int>(m_image->current_page) + delta) % n + n) % n;
+    return set_page(static_cast<size_t>(next));
 }
 
 bool RenderPhotoCanvas::needs_animation_tick() const noexcept {
@@ -227,7 +260,7 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
         }
         const std::string title = "KPhoto";
         const std::string sub = "点击左上角「打开」按钮，或直接拖入任意图片开始浏览";
-        const std::string fmts = "支持 JPEG / PNG / WebP(含动图) / GIF / BMP / QOI / ICO / SVG / TGA / PSD / HDR / RAW 预览";
+        const std::string fmts = "支持 JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF / PSD / HDR / TGA / DDS / PNM / QOI / ICO / SVG / RAW";
         const ktui::Vec2 ts = ktui::TextMeasure::measure(title, 26.0f, ktui::FontWeight::SemiBold);
         const ktui::Vec2 ss = ktui::TextMeasure::measure(sub, 13.5f);
         const ktui::Vec2 fs = ktui::TextMeasure::measure(fmts, 11.5f);

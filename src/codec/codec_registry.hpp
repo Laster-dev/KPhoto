@@ -13,6 +13,7 @@ namespace kphoto {
 struct DecodeOptions {
     uint32_t max_dimension{4096};  // Safety cap for huge bitmaps
     bool apply_exif_rotation{true};
+    bool apply_icc_profile{true};  // Convert embedded ICC (Display P3 / AdobeRGB / etc.) to sRGB via skcms
 };
 
 // Cross-platform codec interface (zero OS dependencies; ready for future dynamic plugins)

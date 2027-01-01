@@ -15,9 +15,12 @@ enum class ImageFormat : uint8_t {
     Unknown = 0,
     Jpeg,
     Png,
+    Apng,
     WebP,
     Gif,
     Bmp,
+    Heif,
+    Avif,
     Qoi,
     Ico,
     Cur,
@@ -25,6 +28,7 @@ enum class ImageFormat : uint8_t {
     Psd,
     Hdr,
     Pnm,
+    Dds,
     Svg,
     Tiff,
     RawPreview,
@@ -34,9 +38,12 @@ inline const char* image_format_name(ImageFormat fmt) noexcept {
     switch (fmt) {
         case ImageFormat::Jpeg:       return "JPEG";
         case ImageFormat::Png:        return "PNG";
+        case ImageFormat::Apng:       return "APNG";
         case ImageFormat::WebP:       return "WebP";
         case ImageFormat::Gif:        return "GIF";
         case ImageFormat::Bmp:        return "BMP";
+        case ImageFormat::Heif:       return "HEIF / HEIC";
+        case ImageFormat::Avif:       return "AVIF";
         case ImageFormat::Qoi:        return "QOI";
         case ImageFormat::Ico:        return "ICO";
         case ImageFormat::Cur:        return "CUR";
@@ -44,6 +51,7 @@ inline const char* image_format_name(ImageFormat fmt) noexcept {
         case ImageFormat::Psd:        return "PSD";
         case ImageFormat::Hdr:        return "HDR";
         case ImageFormat::Pnm:        return "PNM";
+        case ImageFormat::Dds:        return "DDS";
         case ImageFormat::Svg:        return "SVG";
         case ImageFormat::Tiff:       return "TIFF";
         case ImageFormat::RawPreview: return "RAW (Preview)";
@@ -76,7 +84,14 @@ struct DecodedImage {
     bool is_svg{false};
     std::string svg_xml;          // Populated when is_svg == true (infinite vector zoom)
 
-    std::shared_ptr<ktui::ImageBuffer> buffer; // RGBA8 static or animated frames
+    std::shared_ptr<ktui::ImageBuffer> buffer; // Active RGBA8 static or animated frames
+    std::vector<std::shared_ptr<ktui::ImageBuffer>> pages; // Multi-page images (e.g. multi-page TIFF)
+    size_t current_page{0};
+
+    // Color management metadata
+    std::string icc_profile_name; // e.g. "Display P3", "Adobe RGB (1998)", "sRGB"
+    bool icc_applied{false};      // True when pixels were transformed to sRGB via skcms
+
     ExifMetadata exif;
     std::string error_message;
 
@@ -92,6 +107,16 @@ struct DecodedImage {
     [[nodiscard]] size_t frame_count() const noexcept {
         if (is_svg) return 1;
         return buffer ? buffer->frame_count() : 0;
+    }
+
+    [[nodiscard]] bool is_multipage() const noexcept {
+        return !is_svg && pages.size() > 1;
+    }
+
+    [[nodiscard]] size_t page_count() const noexcept {
+        if (is_svg) return 1;
+        if (!pages.empty()) return pages.size();
+        return ok() ? 1 : 0;
     }
 };
 

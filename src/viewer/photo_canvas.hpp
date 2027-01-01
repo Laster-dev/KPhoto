@@ -29,6 +29,8 @@ public:
     void zoom_actual_size();
     void zoom_set_percent(float pct);
     void rotate_90(bool clockwise);
+    bool set_page(size_t page_index);
+    bool step_page(int delta);
 
     [[nodiscard]] float current_zoom_percent() const noexcept;
 

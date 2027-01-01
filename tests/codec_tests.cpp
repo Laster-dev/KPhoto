@@ -1,0 +1,609 @@
+#include "codec/codec_registry.hpp"
+#include "codec/icc_profile.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include <jpeglib.h>
+#include <tiffio.h>
+#include <zlib.h>
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond, msg)                                                              \
+    do {                                                                              \
+        if (!(cond)) {                                                                \
+            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, (msg));   \
+            ++g_failures;                                                             \
+        }                                                                             \
+    } while (0)
+
+void wr16be(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[1] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+void wr32be(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+uint32_t crc32_png(const uint8_t* data, size_t len) {
+    return static_cast<uint32_t>(crc32(0L, data, static_cast<uInt>(len)));
+}
+
+void append_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t len) {
+    const size_t base = out.size();
+    out.resize(base + 8 + len + 4);
+    wr32be(out.data() + base, static_cast<uint32_t>(len));
+    std::memcpy(out.data() + base + 4, type, 4);
+    if (len > 0 && data) std::memcpy(out.data() + base + 8, data, len);
+    wr32be(out.data() + base + 8 + len, crc32_png(out.data() + base + 4, 4 + len));
+}
+
+std::vector<uint8_t> zlib_compress(const uint8_t* src, size_t len) {
+    uLongf dst_len = compressBound(static_cast<uLong>(len));
+    std::vector<uint8_t> out(dst_len);
+    int rc = compress2(out.data(), &dst_len, src, static_cast<uLong>(len), Z_DEFAULT_COMPRESSION);
+    CHECK(rc == Z_OK, "zlib compress2 succeeded");
+    out.resize(dst_len);
+    return out;
+}
+
+std::vector<uint8_t> make_png_scanlines_rgba(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(h) * (1 + static_cast<size_t>(w) * 4));
+    for (uint32_t y = 0; y < h; ++y) {
+        raw.push_back(0); // filter type None
+        for (uint32_t x = 0; x < w; ++x) {
+            raw.push_back(r);
+            raw.push_back(g);
+            raw.push_back(b);
+            raw.push_back(a);
+        }
+    }
+    return zlib_compress(raw.data(), raw.size());
+}
+
+// Build a minimal valid ICC v2 Display P3 profile (D50 PCS)
+std::vector<uint8_t> build_display_p3_icc() {
+    auto s15fixed16 = [](double v) -> uint32_t {
+        return static_cast<uint32_t>(static_cast<int32_t>(std::lround(v * 65536.0)));
+    };
+    auto make_xyz = [&](double x, double y, double z) {
+        std::vector<uint8_t> b(20, 0);
+        std::memcpy(b.data(), "XYZ ", 4);
+        wr32be(b.data() + 8, s15fixed16(x));
+        wr32be(b.data() + 12, s15fixed16(y));
+        wr32be(b.data() + 16, s15fixed16(z));
+        return b;
+    };
+    auto make_desc = [](const char* text) {
+        const uint32_t n = static_cast<uint32_t>(std::strlen(text) + 1);
+        std::vector<uint8_t> b(12 + n + 78, 0);
+        std::memcpy(b.data(), "desc", 4);
+        wr32be(b.data() + 8, n);
+        std::memcpy(b.data() + 12, text, n);
+        return b;
+    };
+    auto make_curv_gamma = []() {
+        // 1-entry u8Fixed8Number gamma = 2.2 (0x0233)
+        std::vector<uint8_t> b(14, 0);
+        std::memcpy(b.data(), "curv", 4);
+        wr32be(b.data() + 8, 1);
+        wr16be(b.data() + 12, 0x0233);
+        return b;
+    };
+
+    struct Tag {
+        const char* sig;
+        std::vector<uint8_t> data;
+    };
+    // Display P3 D50-adapted primaries (Bradford)
+    std::vector<Tag> tags = {
+        {"desc", make_desc("Display P3")},
+        {"wtpt", make_xyz(0.9642, 1.0000, 0.8249)},
+        {"rXYZ", make_xyz(0.5151, 0.2412, -0.0011)},
+        {"gXYZ", make_xyz(0.2920, 0.6922, 0.0419)},
+        {"bXYZ", make_xyz(0.1571, 0.0666, 0.7841)},
+        {"rTRC", make_curv_gamma()},
+        {"gTRC", make_curv_gamma()},
+        {"bTRC", make_curv_gamma()},
+    };
+
+    const size_t header_and_table = 128 + 4 + tags.size() * 12;
+    std::vector<uint8_t> icc(header_and_table, 0);
+    std::memcpy(icc.data() + 12, "mntr", 4);
+    std::memcpy(icc.data() + 16, "RGB ", 4);
+    std::memcpy(icc.data() + 20, "XYZ ", 4);
+    std::memcpy(icc.data() + 36, "acsp", 4);
+    wr32be(icc.data() + 68, s15fixed16(0.9642));
+    wr32be(icc.data() + 72, s15fixed16(1.0000));
+    wr32be(icc.data() + 76, s15fixed16(0.8249));
+    wr32be(icc.data() + 128, static_cast<uint32_t>(tags.size()));
+
+    for (size_t i = 0; i < tags.size(); ++i) {
+        while (icc.size() & 3u) icc.push_back(0);
+        const uint32_t off = static_cast<uint32_t>(icc.size());
+        const uint32_t sz = static_cast<uint32_t>(tags[i].data.size());
+        icc.insert(icc.end(), tags[i].data.begin(), tags[i].data.end());
+        uint8_t* ent = icc.data() + 132 + i * 12;
+        std::memcpy(ent, tags[i].sig, 4);
+        wr32be(ent + 4, off);
+        wr32be(ent + 8, sz);
+    }
+    wr32be(icc.data(), static_cast<uint32_t>(icc.size()));
+    return icc;
+}
+
+std::vector<uint8_t> encode_jpeg_rgb(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b,
+                                     const std::vector<uint8_t>* icc = nullptr) {
+    jpeg_compress_struct cinfo{};
+    jpeg_error_mgr jerr{};
+    cinfo.err = jpeg_std_error(&jerr);
+    jpeg_create_compress(&cinfo);
+
+    unsigned char* out_buf = nullptr;
+    unsigned long out_size = 0;
+    jpeg_mem_dest(&cinfo, &out_buf, &out_size);
+
+    cinfo.image_width = w;
+    cinfo.image_height = h;
+    cinfo.input_components = 3;
+    cinfo.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, 98, TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+
+    if (icc && !icc->empty()) {
+        std::vector<uint8_t> marker(14 + icc->size());
+        std::memcpy(marker.data(), "ICC_PROFILE\0", 12);
+        marker[12] = 1;
+        marker[13] = 1;
+        std::memcpy(marker.data() + 14, icc->data(), icc->size());
+        jpeg_write_marker(&cinfo, JPEG_APP0 + 2, marker.data(), static_cast<unsigned int>(marker.size()));
+    }
+
+    std::vector<uint8_t> row(static_cast<size_t>(w) * 3u);
+    for (uint32_t x = 0; x < w; ++x) {
+        row[x * 3 + 0] = r;
+        row[x * 3 + 1] = g;
+        row[x * 3 + 2] = b;
+    }
+    JSAMPROW rp = row.data();
+    while (cinfo.next_scanline < cinfo.image_height) {
+        jpeg_write_scanlines(&cinfo, &rp, 1);
+    }
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+
+    std::vector<uint8_t> result(out_buf, out_buf + out_size);
+    std::free(out_buf);
+    return result;
+}
+
+void test_apng(const kphoto::CodecRegistry& codecs) {
+    static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<uint8_t> apng(std::begin(kSig), std::end(kSig));
+
+    // IHDR: 8x8 RGBA8
+    uint8_t ihdr[13] = {};
+    wr32be(ihdr, 8);
+    wr32be(ihdr + 4, 8);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // RGBA
+    append_chunk(apng, "IHDR", ihdr, 13);
+
+    // acTL: 2 frames, infinite loop
+    uint8_t actl[8] = {};
+    wr32be(actl, 2);
+    wr32be(actl + 4, 0);
+    append_chunk(apng, "acTL", actl, 8);
+
+    // fcTL #0: 8x8 at (0,0), 50ms, DISPOSE_NONE, BLEND_SOURCE
+    uint8_t fctl0[26] = {};
+    wr32be(fctl0 + 0, 0);
+    wr32be(fctl0 + 4, 8);
+    wr32be(fctl0 + 8, 8);
+    wr32be(fctl0 + 12, 0);
+    wr32be(fctl0 + 16, 0);
+    wr16be(fctl0 + 20, 50);
+    wr16be(fctl0 + 22, 1000);
+    fctl0[24] = 0; // NONE
+    fctl0[25] = 0; // SOURCE
+    append_chunk(apng, "fcTL", fctl0, 26);
+
+    auto idat0 = make_png_scanlines_rgba(8, 8, 255, 0, 0, 255);
+    append_chunk(apng, "IDAT", idat0.data(), idat0.size());
+
+    // fcTL #1: 4x4 at (2,2), 100ms, DISPOSE_NONE, BLEND_OVER (semi-transparent green over red)
+    uint8_t fctl1[26] = {};
+    wr32be(fctl1 + 0, 1);
+    wr32be(fctl1 + 4, 4);
+    wr32be(fctl1 + 8, 4);
+    wr32be(fctl1 + 12, 2);
+    wr32be(fctl1 + 16, 2);
+    wr16be(fctl1 + 20, 1);
+    wr16be(fctl1 + 22, 10);
+    fctl1[24] = 0; // NONE
+    fctl1[25] = 1; // OVER
+    append_chunk(apng, "fcTL", fctl1, 26);
+
+    auto fdat1_z = make_png_scanlines_rgba(4, 4, 0, 255, 0, 128);
+    std::vector<uint8_t> fdat1(4 + fdat1_z.size());
+    wr32be(fdat1.data(), 2);
+    std::memcpy(fdat1.data() + 4, fdat1_z.data(), fdat1_z.size());
+    append_chunk(apng, "fdAT", fdat1.data(), fdat1.size());
+
+    append_chunk(apng, "IEND", nullptr, 0);
+
+    auto img = codecs.decode_memory(apng, "anim.apng");
+    CHECK(img.ok(), "APNG decoded successfully");
+    CHECK(img.format == kphoto::ImageFormat::Apng, "APNG format detected");
+    CHECK(img.codec_name == "KPhoto-APNG", "APNG codec used");
+    CHECK(img.is_animated(), "APNG is animated");
+    CHECK(img.frame_count() == 2, "APNG has 2 frames");
+    if (img.ok() && img.frame_count() == 2) {
+        const auto& f0 = img.buffer->frames[0];
+        const auto& f1 = img.buffer->frames[1];
+        CHECK(f0.delay_ms == 50, "APNG frame 0 delay == 50ms");
+        CHECK(f1.delay_ms == 100, "APNG frame 1 delay == 100ms");
+        // Frame 0 pixel (0,0) should be pure red
+        CHECK(f0.pixels[0] == 255 && f0.pixels[1] == 0 && f0.pixels[2] == 0 && f0.pixels[3] == 255,
+              "APNG frame 0 pixel is pure red");
+        // Frame 1 pixel (0,0) outside sub-rect stays red
+        CHECK(f1.pixels[0] == 255 && f1.pixels[1] == 0 && f1.pixels[3] == 255,
+              "APNG frame 1 outside sub-rect stays red");
+        // Frame 1 pixel (3,3) inside sub-rect is green(a=128) OVER red(a=255) -> R~127, G~128, B=0, A=255
+        const size_t idx = (3u * 8u + 3u) * 4u;
+        CHECK(std::abs(static_cast<int>(f1.pixels[idx + 0]) - 127) <= 2 &&
+              std::abs(static_cast<int>(f1.pixels[idx + 1]) - 128) <= 2 &&
+              f1.pixels[idx + 2] == 0 && f1.pixels[idx + 3] == 255,
+              "APNG frame 1 alpha OVER compositing accurate");
+    }
+    std::printf("[PASS] APNG multi-frame alpha compositing\n");
+}
+
+void test_jpeg_turbo(const kphoto::CodecRegistry& codecs) {
+    auto jpg = encode_jpeg_rgb(64, 48, 220, 80, 40);
+    auto img = codecs.decode_memory(jpg, "sample.jpg");
+    CHECK(img.ok(), "libjpeg-turbo decoded JPEG");
+    CHECK(img.format == kphoto::ImageFormat::Jpeg, "JPEG format detected");
+    CHECK(img.codec_name == "libjpeg-turbo", "libjpeg-turbo codec used");
+    CHECK(img.original_width == 64 && img.original_height == 48, "JPEG dimensions 64x48");
+    if (img.ok()) {
+        const auto& px = img.buffer->pixels;
+        CHECK(std::abs(static_cast<int>(px[0]) - 220) <= 5 &&
+              std::abs(static_cast<int>(px[1]) - 80) <= 5 &&
+              std::abs(static_cast<int>(px[2]) - 40) <= 5 &&
+              px[3] == 255,
+              "JPEG pixel RGB matches");
+    }
+
+    // Test DCT downscaling via max_dimension
+    kphoto::DecodeOptions opt{};
+    opt.max_dimension = 32;
+    auto small = codecs.decode_memory(jpg, "sample.jpg", opt);
+    CHECK(small.ok(), "libjpeg-turbo DCT downscale decoded");
+    CHECK(small.original_width <= 32 && small.original_height <= 32, "libjpeg-turbo respected max_dimension");
+    std::printf("[PASS] libjpeg-turbo SIMD decode & DCT downscaling\n");
+}
+
+struct MemTiffBuf {
+    std::vector<uint8_t> data;
+    size_t pos{0};
+};
+
+tmsize_t mem_tiff_read(thandle_t h, void* buf, tmsize_t sz) {
+    auto* m = static_cast<MemTiffBuf*>(h);
+    if (m->pos >= m->data.size()) return 0;
+    const size_t n = std::min<size_t>(static_cast<size_t>(sz), m->data.size() - m->pos);
+    std::memcpy(buf, m->data.data() + m->pos, n);
+    m->pos += n;
+    return static_cast<tmsize_t>(n);
+}
+
+tmsize_t mem_tiff_write(thandle_t h, void* buf, tmsize_t sz) {
+    auto* m = static_cast<MemTiffBuf*>(h);
+    const size_t end = m->pos + static_cast<size_t>(sz);
+    if (end > m->data.size()) m->data.resize(end);
+    std::memcpy(m->data.data() + m->pos, buf, static_cast<size_t>(sz));
+    m->pos = end;
+    return sz;
+}
+
+toff_t mem_tiff_seek(thandle_t h, toff_t off, int whence) {
+    auto* m = static_cast<MemTiffBuf*>(h);
+    int64_t next = 0;
+    if (whence == SEEK_SET) next = static_cast<int64_t>(off);
+    else if (whence == SEEK_CUR) next = static_cast<int64_t>(m->pos) + static_cast<int64_t>(off);
+    else if (whence == SEEK_END) next = static_cast<int64_t>(m->data.size()) + static_cast<int64_t>(off);
+    if (next < 0) return static_cast<toff_t>(-1);
+    m->pos = static_cast<size_t>(next);
+    return static_cast<toff_t>(m->pos);
+}
+
+int mem_tiff_close(thandle_t) { return 0; }
+toff_t mem_tiff_size(thandle_t h) { return static_cast<toff_t>(static_cast<MemTiffBuf*>(h)->data.size()); }
+int mem_tiff_map(thandle_t, void**, toff_t*) { return 0; }
+void mem_tiff_unmap(thandle_t, void*, toff_t) {}
+
+void write_tiff_page(TIFF* tif, uint32_t w, uint32_t h, uint16_t compression, uint8_t r, uint8_t g, uint8_t b) {
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, w);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, h);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 3);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
+    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB);
+    TIFFSetField(tif, TIFFTAG_COMPRESSION, compression);
+    if (compression == COMPRESSION_JPEG) {
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 16);
+        TIFFSetField(tif, TIFFTAG_JPEGQUALITY, 95);
+    } else {
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, h);
+    }
+    std::vector<uint8_t> row(static_cast<size_t>(w) * 3u);
+    for (uint32_t x = 0; x < w; ++x) {
+        row[x * 3 + 0] = r;
+        row[x * 3 + 1] = g;
+        row[x * 3 + 2] = b;
+    }
+    for (uint32_t y = 0; y < h; ++y) {
+        CHECK(TIFFWriteScanline(tif, row.data(), y, 0) == 1, "TIFFWriteScanline succeeded");
+    }
+    CHECK(TIFFWriteDirectory(tif) == 1, "TIFFWriteDirectory succeeded");
+}
+
+void test_multipage_tiff(const kphoto::CodecRegistry& codecs) {
+    MemTiffBuf buf;
+    TIFF* tif = TIFFClientOpen("test.tif", "wm", &buf,
+                               mem_tiff_read, mem_tiff_write, mem_tiff_seek,
+                               mem_tiff_close, mem_tiff_size, mem_tiff_map, mem_tiff_unmap);
+    CHECK(tif != nullptr, "Created in-memory TIFF writer");
+    if (!tif) return;
+
+    write_tiff_page(tif, 32, 24, COMPRESSION_LZW, 0, 0, 255);           // Page 1: LZW Blue
+    write_tiff_page(tif, 24, 32, COMPRESSION_ADOBE_DEFLATE, 0, 255, 0); // Page 2: Deflate Green
+    write_tiff_page(tif, 32, 32, COMPRESSION_JPEG, 255, 0, 0);          // Page 3: JPEG Red
+    TIFFClose(tif);
+
+    auto img = codecs.decode_memory(buf.data, "multipage.tif");
+    CHECK(img.ok(), "Multi-page TIFF decoded");
+    CHECK(img.format == kphoto::ImageFormat::Tiff, "TIFF format detected");
+    CHECK(img.codec_name == "libtiff", "libtiff codec used");
+    CHECK(img.is_multipage(), "TIFF detected as multi-page");
+    CHECK(img.page_count() == 3, "TIFF has 3 pages");
+    if (img.ok() && img.pages.size() == 3) {
+        // Page 0: 32x24 Blue
+        CHECK(img.pages[0]->width == 32 && img.pages[0]->height == 24, "TIFF page 1 is 32x24");
+        CHECK(img.pages[0]->pixels[0] == 0 && img.pages[0]->pixels[1] == 0 && img.pages[0]->pixels[2] == 255,
+              "TIFF page 1 LZW pixel is Blue");
+        // Page 1: 24x32 Green
+        CHECK(img.pages[1]->width == 24 && img.pages[1]->height == 32, "TIFF page 2 is 24x32");
+        CHECK(img.pages[1]->pixels[0] == 0 && img.pages[1]->pixels[1] == 255 && img.pages[1]->pixels[2] == 0,
+              "TIFF page 2 Deflate pixel is Green");
+        // Page 2: 32x32 Red (JPEG lossy tolerance)
+        CHECK(img.pages[2]->width == 32 && img.pages[2]->height == 32, "TIFF page 3 is 32x32");
+        CHECK(img.pages[2]->pixels[0] >= 245 && img.pages[2]->pixels[1] <= 10 && img.pages[2]->pixels[2] <= 10,
+              "TIFF page 3 JPEG pixel is Red");
+    }
+    std::printf("[PASS] libtiff multi-page (LZW + Deflate + JPEG)\n");
+}
+
+void test_icc_color_management(const kphoto::CodecRegistry& codecs) {
+    auto p3_icc = build_display_p3_icc();
+    CHECK(kphoto::parse_icc_description(p3_icc) == "Display P3", "ICC desc parsed as Display P3");
+
+    // 1. Display P3 embedded in JPEG APP2
+    auto jpg = encode_jpeg_rgb(16, 16, 200, 60, 40, &p3_icc);
+    kphoto::DecodeOptions opt_on{};
+    opt_on.apply_icc_profile = true;
+    kphoto::DecodeOptions opt_off{};
+    opt_off.apply_icc_profile = false;
+
+    auto img_managed = codecs.decode_memory(jpg, "p3.jpg", opt_on);
+    auto img_raw = codecs.decode_memory(jpg, "p3.jpg", opt_off);
+    CHECK(img_managed.ok() && img_raw.ok(), "Display P3 JPEG decoded");
+    CHECK(img_managed.icc_profile_name == "Display P3", "JPEG ICC profile name == Display P3");
+    CHECK(img_managed.icc_applied, "JPEG ICC transform applied via skcms");
+    if (img_managed.ok() && img_raw.ok()) {
+        // Converting wide-gamut Display P3 red (200,60,40) to sRGB increases R saturation relative to unmanaged values
+        const int r_managed = img_managed.buffer->pixels[0];
+        const int r_raw = img_raw.buffer->pixels[0];
+        CHECK(r_managed > r_raw + 5, "Display P3 -> sRGB shifted red channel significantly");
+    }
+
+    // 2. Display P3 embedded in PNG iCCP (zlib-compressed)
+    static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<uint8_t> png(std::begin(kSig), std::end(kSig));
+    uint8_t ihdr[13] = {};
+    wr32be(ihdr, 8);
+    wr32be(ihdr + 4, 8);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    append_chunk(png, "IHDR", ihdr, 13);
+
+    auto iccp_z = zlib_compress(p3_icc.data(), p3_icc.size());
+    std::vector<uint8_t> iccp;
+    const char* name = "Display P3";
+    iccp.insert(iccp.end(), name, name + std::strlen(name) + 1);
+    iccp.push_back(0); // compression method 0 (zlib)
+    iccp.insert(iccp.end(), iccp_z.begin(), iccp_z.end());
+    append_chunk(png, "iCCP", iccp.data(), iccp.size());
+
+    auto idat = make_png_scanlines_rgba(8, 8, 60, 200, 40, 255);
+    append_chunk(png, "IDAT", idat.data(), idat.size());
+    append_chunk(png, "IEND", nullptr, 0);
+
+    auto png_managed = codecs.decode_memory(png, "p3.png", opt_on);
+    auto png_raw = codecs.decode_memory(png, "p3.png", opt_off);
+    CHECK(png_managed.ok() && png_raw.ok(), "Display P3 PNG decoded");
+    CHECK(png_managed.icc_profile_name == "Display P3", "PNG ICC profile name == Display P3");
+    CHECK(png_managed.icc_applied, "PNG iCCP transform applied via skcms");
+    if (png_managed.ok() && png_raw.ok()) {
+        const int g_managed = png_managed.buffer->pixels[1];
+        const int g_raw = png_raw.buffer->pixels[1];
+        CHECK(g_managed != g_raw, "Display P3 PNG -> sRGB transformed green channel");
+    }
+    std::printf("[PASS] skcms ICC color management (Display P3 -> sRGB on JPEG & PNG)\n");
+}
+
+void test_tga_pnm_hdr_psd_dds(const kphoto::CodecRegistry& codecs) {
+    // 1. TGA (RLE 32-bit BGRA, 4x4 top-down)
+    {
+        std::vector<uint8_t> tga(18, 0);
+        tga[2] = 10; // RLE true-color
+        tga[12] = 4; tga[14] = 4; // 4x4
+        tga[16] = 32; // 32bpp
+        tga[17] = 0x28; // top-down + 8 alpha bits
+        tga.push_back(0x80 | 15); // 16 repeated pixels (BGRA: 10, 20, 240, 200)
+        tga.push_back(10); tga.push_back(20); tga.push_back(240); tga.push_back(200);
+        auto img = codecs.decode_memory(tga, "tex.tga");
+        CHECK(img.ok() && img.format == kphoto::ImageFormat::Tga && img.codec_name == "KPhoto-TGA", "TGA RLE decoded");
+        if (img.ok()) {
+            const auto& px = img.buffer->pixels;
+            CHECK(px[0] == 240 && px[1] == 20 && px[2] == 10 && px[3] == 200, "TGA BGRA->RGBA pixel matches");
+        }
+    }
+
+    // 2. PNM (P6 binary PPM) + PAM (P7 RGBA)
+    {
+        std::string ppm_s = "P6\n# comment\n2 2\n255\n";
+        std::vector<uint8_t> ppm(ppm_s.begin(), ppm_s.end());
+        for (int i = 0; i < 4; ++i) { ppm.push_back(12); ppm.push_back(34); ppm.push_back(56); }
+        auto img = codecs.decode_memory(ppm, "img.ppm");
+        CHECK(img.ok() && img.format == kphoto::ImageFormat::Pnm && img.codec_name == "KPhoto-PNM", "PPM P6 decoded");
+        if (img.ok()) {
+            CHECK(img.buffer->pixels[0] == 12 && img.buffer->pixels[1] == 34 && img.buffer->pixels[2] == 56, "PPM pixel matches");
+        }
+
+        std::string pam_s = "P7\nWIDTH 2\nHEIGHT 2\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+        std::vector<uint8_t> pam(pam_s.begin(), pam_s.end());
+        for (int i = 0; i < 4; ++i) { pam.push_back(90); pam.push_back(180); pam.push_back(45); pam.push_back(128); }
+        auto img7 = codecs.decode_memory(pam, "img.pam");
+        CHECK(img7.ok() && img7.format == kphoto::ImageFormat::Pnm, "PAM P7 decoded");
+        if (img7.ok()) {
+            CHECK(img7.buffer->pixels[0] == 90 && img7.buffer->pixels[3] == 128, "PAM RGBA pixel matches");
+        }
+    }
+
+    // 3. HDR (Radiance RGBE with ACES Filmic tone mapping)
+    {
+        std::string hdr_s = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n";
+        std::vector<uint8_t> hdr(hdr_s.begin(), hdr_s.end());
+        // 4 uncompressed RGBE pixels: bright linear ~1.0 white (128, 128, 128, 129)
+        for (int i = 0; i < 4; ++i) {
+            hdr.push_back(128); hdr.push_back(128); hdr.push_back(128); hdr.push_back(129);
+        }
+        auto img = codecs.decode_memory(hdr, "env.hdr");
+        CHECK(img.ok() && img.format == kphoto::ImageFormat::Hdr && img.codec_name == "KPhoto-HDR", "HDR Radiance decoded");
+        if (img.ok()) {
+            CHECK(img.buffer->pixels[0] > 180 && img.buffer->pixels[0] == img.buffer->pixels[1] && img.buffer->pixels[3] == 255,
+                  "HDR ACES tone-mapped grayscale pixel valid");
+        }
+    }
+
+    // 4. PSD (8BPS 4x4 RGB Raw + embedded Display P3 ICC in resource 0x040F)
+    {
+        auto p3_icc = build_display_p3_icc();
+        std::vector<uint8_t> psd;
+        auto push_be16 = [&](uint16_t v) { psd.push_back(static_cast<uint8_t>(v >> 8)); psd.push_back(static_cast<uint8_t>(v & 0xFF)); };
+        auto push_be32 = [&](uint32_t v) {
+            psd.push_back(static_cast<uint8_t>(v >> 24)); psd.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            psd.push_back(static_cast<uint8_t>((v >> 8) & 0xFF)); psd.push_back(static_cast<uint8_t>(v & 0xFF));
+        };
+        psd.insert(psd.end(), {'8', 'B', 'P', 'S'});
+        push_be16(1); // version
+        for (int i = 0; i < 6; ++i) psd.push_back(0);
+        push_be16(3); // channels = RGB
+        push_be32(4); // height
+        push_be32(4); // width
+        push_be16(8); // depth
+        push_be16(3); // RGB color mode
+        push_be32(0); // Color Mode Data len = 0
+        // Image Resources section with 0x040F ICC profile
+        const uint32_t padded_icc = static_cast<uint32_t>(p3_icc.size() + (p3_icc.size() & 1u));
+        push_be32(12u + padded_icc);
+        psd.insert(psd.end(), {'8', 'B', 'I', 'M'});
+        push_be16(0x040F);
+        psd.push_back(0); psd.push_back(0); // empty Pascal name (padded to 2)
+        push_be32(static_cast<uint32_t>(p3_icc.size()));
+        psd.insert(psd.end(), p3_icc.begin(), p3_icc.end());
+        if (p3_icc.size() & 1u) psd.push_back(0);
+        push_be32(0); // Layer & Mask len = 0
+        push_be16(0); // Compression = Raw
+        for (int i = 0; i < 16; ++i) psd.push_back(200); // R plane
+        for (int i = 0; i < 16; ++i) psd.push_back(60);  // G plane
+        for (int i = 0; i < 16; ++i) psd.push_back(40);  // B plane
+
+        auto img = codecs.decode_memory(psd, "doc.psd");
+        CHECK(img.ok() && img.format == kphoto::ImageFormat::Psd && img.codec_name == "KPhoto-PSD", "PSD decoded");
+        CHECK(img.icc_profile_name == "Display P3" && img.icc_applied, "PSD embedded Display P3 ICC applied");
+    }
+
+    // 5. DDS (BC1 / DXT1 4x4 solid pure red block)
+    {
+        std::vector<uint8_t> dds(128 + 8, 0);
+        std::memcpy(dds.data(), "DDS ", 4);
+        dds[4] = 124; // header size
+        dds[12] = 4;  // height = 4
+        dds[16] = 4;  // width = 4
+        dds[80] = 0x4; // DDPF_FOURCC
+        std::memcpy(dds.data() + 84, "DXT1", 4);
+        // BC1 block: c0 = 0xF800 (pure red in RGB565), c1 = 0x0000, all indices = 0
+        dds[128] = 0x00; dds[129] = 0xF8;
+        dds[130] = 0x00; dds[131] = 0x00;
+        auto img = codecs.decode_memory(dds, "albedo.dds");
+        CHECK(img.ok() && img.format == kphoto::ImageFormat::Dds && img.codec_name == "KPhoto-DDS", "DDS BC1 decoded");
+        if (img.ok()) {
+            CHECK(img.buffer->pixels[0] == 255 && img.buffer->pixels[1] == 0 && img.buffer->pixels[2] == 0 && img.buffer->pixels[3] == 255,
+                  "DDS BC1 pure red pixel matches");
+        }
+    }
+    std::printf("[PASS] Pure C++20 codecs (TGA / PNM+PAM / HDR / PSD+ICC / DDS BC1)\n");
+}
+
+#if defined(KPHOTO_HAS_HEIF_AVIF)
+#include <libheif/heif.h>
+void test_heif_avif_support() {
+    CHECK(heif_have_decoder_for_format(heif_compression_HEVC) != 0, "libheif has HEVC (libde265) decoder");
+    CHECK(heif_have_decoder_for_format(heif_compression_AV1) != 0, "libheif has AV1 (libaom) decoder");
+
+    // Verify ISO BMFF magic-byte format detection for HEIC and AVIF
+    const uint8_t heic_hdr[16] = {0, 0, 0, 16, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0};
+    const uint8_t avif_hdr[20] = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'm', 'i', 'f', '1', 0, 0, 0, 0, 'a', 'v', 'i', 'f'};
+    CHECK(kphoto::detect_image_format(heic_hdr, "heic") == kphoto::ImageFormat::Heif, "HEIC ftyp detected as Heif");
+    CHECK(kphoto::detect_image_format(avif_hdr, "avif") == kphoto::ImageFormat::Avif, "AVIF ftyp detected as Avif");
+    std::printf("[PASS] libheif HEVC (libde265) & AV1 (libaom) decoders + ftyp detection\n");
+}
+#endif
+
+} // namespace
+
+int main() {
+    kphoto::CodecRegistry codecs;
+    test_apng(codecs);
+    test_jpeg_turbo(codecs);
+    test_multipage_tiff(codecs);
+    test_icc_color_management(codecs);
+    test_tga_pnm_hdr_psd_dds(codecs);
+#if defined(KPHOTO_HAS_HEIF_AVIF)
+    test_heif_avif_support();
+#endif
+
+    if (g_failures > 0) {
+        std::fprintf(stderr, "\nTotal failures: %d\n", g_failures);
+        return 1;
+    }
+    std::printf("\nAll Phase 2 & Phase 3 codec & ICC tests passed!\n");
+    return 0;
+}

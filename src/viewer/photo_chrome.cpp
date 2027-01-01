@@ -23,6 +23,8 @@ enum TopBtnId {
 enum BottomBtnId {
     kBotPrev = 1,
     kBotNext,
+    kBotPrevPage,
+    kBotNextPage,
     kBotInfo,
     kBotFit,
     kBotActual,
@@ -406,6 +408,30 @@ void RenderPhotoBottomBar::rebuild_layout() {
         ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
         "", icons::kSvgActualSize, false, false, false, false, !m_snap.has_image, kBotActual
     });
+
+    // Multi-page TIFF pager ([<] 第 1/5 页 [>]) to the left of [1:1] when active
+    m_show_page_controls = false;
+    if (m_snap.is_multipage && !m_snap.page_text.empty()) {
+        const float text_w = ktui::TextMeasure::measure(m_snap.page_text, 12.0f).x;
+        const float pager_w = kIconBtnSz + 6.0f + text_w + 6.0f + kIconBtnSz;
+        const float center_end = cx0 + center_w;
+        if (rx - 14.0f - pager_w > center_end + 12.0f) {
+            m_show_page_controls = true;
+            rx -= 14.0f;
+            rx -= kIconBtnSz;
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
+                "", icons::kSvgNext, false, false, false, false, false, kBotNextPage
+            });
+            rx -= (6.0f + text_w);
+            m_page_text_x = rx;
+            rx -= (6.0f + kIconBtnSz);
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
+                "", icons::kSvgPrev, false, false, false, false, false, kBotPrevPage
+            });
+        }
+    }
 }
 
 void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
@@ -456,6 +482,13 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
         const ktui::Vec2 ds = ktui::TextMeasure::measure(m_snap.dimensions_text, 12.0f);
         ctx.draw_text(m_snap.dimensions_text,
                       ktui::PointF{m_dims_x + 21.0f, std::round((sz.y - ds.y) * 0.5f)},
+                      12.0f, fg_muted);
+    }
+
+    if (m_show_page_controls && !m_snap.page_text.empty()) {
+        const ktui::Vec2 ps = ktui::TextMeasure::measure(m_snap.page_text, 12.0f);
+        ctx.draw_text(m_snap.page_text,
+                      ktui::PointF{m_page_text_x, std::round((sz.y - ps.y) * 0.5f)},
                       12.0f, fg_muted);
     }
 
@@ -533,6 +566,8 @@ void RenderPhotoBottomBar::trigger(int id, const ktui::Rect& rect) {
     switch (id) {
         case kBotPrev:       if (m_actions.on_prev) m_actions.on_prev(); break;
         case kBotNext:       if (m_actions.on_next) m_actions.on_next(); break;
+        case kBotPrevPage:   if (m_actions.on_prev_page) m_actions.on_prev_page(); break;
+        case kBotNextPage:   if (m_actions.on_next_page) m_actions.on_next_page(); break;
         case kBotInfo:       if (m_actions.on_toggle_info) m_actions.on_toggle_info(!m_snap.info_open); break;
         case kBotFit:        if (m_actions.on_zoom_fit) m_actions.on_zoom_fit(); break;
         case kBotActual:     if (m_actions.on_zoom_set_percent) m_actions.on_zoom_set_percent(100.0f); break;

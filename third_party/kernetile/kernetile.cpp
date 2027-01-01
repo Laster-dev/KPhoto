@@ -78836,7 +78836,7 @@ void apply_frameless_dwm_chrome(HWND hwnd, bool maximized, bool dark_mode_enable
     }
     if (auto extend_fn = reinterpret_cast<DwmExtendFrameFn>(GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"))) {
         // 对齐 CUI.Core Window::UpdateDwmChrome():
-        // 非最大化时仅延伸底部 1px {0,0,0,1} 保留 DWM 原生阴影，避免顶部延伸触发 Win10 Aero Caption 裁切；
+        // 非最大化时仅延伸底部 1px {0,0,0,1} 保留 DWM 原生阴影与圆角，避免顶部延伸触发 Win10 Aero Caption 裁切；
         // 启用 Win11 原生系统背景材质 (Mica / MicaAlt / Acrylic) 时需全客户区延伸 {-1,-1,-1,-1}。
         DwmMargins margins = full_client_backdrop
             ? DwmMargins{-1, -1, -1, -1}
@@ -79397,8 +79397,9 @@ void Win32Window::set_decorated(bool decorated) {
 }
 
 bool Win32Window::uses_native_resize_frame() const noexcept {
-    // Win7 的左、右、下缩放边框可见，客户区尺寸、非客户区绘制和命中测试必须一起切换。
-    return !m_decorated && m_resizable && !m_is_popup && !m_transparent && !is_windows_7();
+    // 仅在关闭 GDI 重定向位图 (WS_EX_NOREDIRECTIONBITMAP / DirectComposition) 时启用外延非客户区缩放边框；
+    // Pure-GDI 模式下让 DefWindowProcW 处理 WM_NCCALCSIZE/WM_NCPAINT 会在窗口顶部绘制 2~3px 纯白非客户区顶边。
+    return !m_decorated && m_resizable && !m_is_popup && !m_transparent && m_has_no_redirection_bitmap && !is_windows_7();
 }
 
 void Win32Window::update_dwm_chrome() {

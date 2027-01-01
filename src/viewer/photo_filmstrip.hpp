@@ -166,7 +166,8 @@ private:
     };
 
     void layout_children();
-    void layout_floating_filmstrip(float eased_progress);
+    void layout_floating_filmstrip(bool visible);
+    [[nodiscard]] ktui::Vec2 floating_slide_offset(float eased_progress) const noexcept;
     void schedule_timer(PendingTimer timer, int delay_ms);
     void cancel_timer() noexcept { m_pending_timer = PendingTimer::None; }
     void set_target_revealed(bool revealed);

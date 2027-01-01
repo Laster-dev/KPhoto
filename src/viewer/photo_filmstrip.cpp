@@ -14,13 +14,12 @@ constexpr float kMainPad = 10.0f;
 constexpr float kCrossPad = 8.0f;
 constexpr float kFloatMargin = 10.0f;
 constexpr float kFloatEdgePad = 16.0f;
-constexpr float kTriggerZone = 32.0f;
-constexpr float kKeepZone = RenderPhotoFilmstrip::kStripThickness + kFloatMargin + 26.0f;
-constexpr int kRevealIntentDelayMs = 120;
-constexpr int kHideGraceDelayMs = 350;
-constexpr float kRevealAnimSec = 0.16f;
-constexpr float kHideAnimSec = 0.18f;
-constexpr float kSlideDistancePx = 18.0f;
+constexpr float kTriggerZone = 76.0f;
+constexpr float kKeepZone = RenderPhotoFilmstrip::kStripThickness + kFloatMargin + 32.0f;
+constexpr int kHideGraceDelayMs = 280;
+constexpr float kRevealAnimSec = 0.10f;
+constexpr float kHideAnimSec = 0.12f;
+constexpr float kSlideDistancePx = 12.0f;
 constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
 constexpr size_t kMaxCachedThumbs = 96;
 
@@ -629,11 +628,8 @@ RenderViewerSplit::RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
             }
         } else {
             if (in_trigger) {
-                if (m_pending_timer != PendingTimer::Reveal) {
-                    schedule_timer(PendingTimer::Reveal, kRevealIntentDelayMs);
-                }
-            } else if (m_pending_timer == PendingTimer::Reveal) {
                 cancel_timer();
+                set_target_revealed(true);
             }
         }
     };
@@ -683,9 +679,14 @@ void RenderViewerSplit::set_target_revealed(bool revealed) {
     if (!m_available || m_mode != FilmstripMode::AutoHide) revealed = false;
     if (m_target_revealed == revealed) return;
     m_target_revealed = revealed;
+    if (revealed) {
+        // Layout once at final floating geometry so animation frames do zero relayout / zero mutex work
+        layout_floating_filmstrip(true);
+    }
     if (!ktui::MotionSettings::animations_enabled()) {
         m_reveal_progress = revealed ? 1.0f : 0.0f;
-        layout_floating_filmstrip(m_reveal_progress);
+        layout_floating_filmstrip(revealed);
+        if (m_filmstrip) m_filmstrip->set_opacity(m_reveal_progress);
         mark_needs_paint();
         if (ktui::Window* w = ktui::Window::for_node(this)) w->request_redraw();
         return;
@@ -783,7 +784,11 @@ bool RenderViewerSplit::tick() {
                     m_reveal_progress = std::max(0.0f, m_reveal_progress - step);
                 }
             }
-            layout_floating_filmstrip(ease_out_cubic(m_reveal_progress));
+            const float eased = ease_out_cubic(m_reveal_progress);
+            if (m_filmstrip) m_filmstrip->set_opacity(eased);
+            if (m_reveal_progress <= 0.001f) {
+                layout_floating_filmstrip(false);
+            }
             mark_needs_paint();
             changed = true;
         }
@@ -808,10 +813,21 @@ bool RenderViewerSplit::pointer_in_edge_zone(ktui::PointF p, float zone) const n
     }
 }
 
-void RenderViewerSplit::layout_floating_filmstrip(float eased_progress) {
+ktui::Vec2 RenderViewerSplit::floating_slide_offset(float eased_progress) const noexcept {
+    const float slide = std::round((1.0f - std::clamp(eased_progress, 0.0f, 1.0f)) * kSlideDistancePx);
+    switch (m_position) {
+        case FilmstripPosition::Left:   return {-slide, 0.0f};
+        case FilmstripPosition::Right:  return {slide, 0.0f};
+        case FilmstripPosition::Top:    return {0.0f, -slide};
+        case FilmstripPosition::Bottom:
+        default:                        return {0.0f, slide};
+    }
+}
+
+void RenderViewerSplit::layout_floating_filmstrip(bool visible) {
     if (!m_filmstrip) return;
     const ktui::Vec2 sz = size();
-    if (!m_available || m_mode != FilmstripMode::AutoHide || eased_progress <= 0.01f ||
+    if (!m_available || m_mode != FilmstripMode::AutoHide || !visible ||
         sz.x <= 1.0f || sz.y <= 1.0f) {
         m_filmstrip->set_opacity(0.0f);
         m_filmstrip->layout(ktui::BoxConstraints{0.0f, 0.0f, 0.0f, 0.0f});
@@ -820,20 +836,17 @@ void RenderViewerSplit::layout_floating_filmstrip(float eased_progress) {
     }
 
     m_filmstrip->set_floating(true);
-    m_filmstrip->set_opacity(eased_progress);
-
     const float thick = RenderPhotoFilmstrip::kStripThickness;
     const bool vert = (m_position == FilmstripPosition::Left || m_position == FilmstripPosition::Right);
     const float pref = std::max(kThumbSize + kMainPad * 2.0f, m_filmstrip->preferred_extent());
-    const float slide = (1.0f - eased_progress) * kSlideDistancePx;
 
     if (vert) {
         const float max_h = std::max(kThumbSize + kMainPad * 2.0f, sz.y - kFloatEdgePad * 2.0f);
         const float fh = std::min(pref, max_h);
         const float fw = std::min(thick, std::max(0.0f, sz.x - kFloatMargin * 2.0f));
         const float fx = (m_position == FilmstripPosition::Left)
-            ? (kFloatMargin - slide)
-            : (std::max(kFloatMargin, sz.x - fw - kFloatMargin) + slide);
+            ? kFloatMargin
+            : std::max(kFloatMargin, sz.x - fw - kFloatMargin);
         const float fy = std::round(std::max(kFloatEdgePad, (sz.y - fh) * 0.5f));
         m_filmstrip->layout(ktui::BoxConstraints{fw, fw, fh, fh});
         m_filmstrip->set_offset({std::round(fx), fy});
@@ -843,8 +856,8 @@ void RenderViewerSplit::layout_floating_filmstrip(float eased_progress) {
         const float fh = std::min(thick, std::max(0.0f, sz.y - kFloatMargin * 2.0f));
         const float fx = std::round(std::max(kFloatEdgePad, (sz.x - fw) * 0.5f));
         const float fy = (m_position == FilmstripPosition::Top)
-            ? (kFloatMargin - slide)
-            : (std::max(kFloatMargin, sz.y - fh - kFloatMargin) + slide);
+            ? kFloatMargin
+            : std::max(kFloatMargin, sz.y - fh - kFloatMargin);
         m_filmstrip->layout(ktui::BoxConstraints{fw, fw, fh, fh});
         m_filmstrip->set_offset({fx, std::round(fy)});
     }
@@ -873,7 +886,9 @@ void RenderViewerSplit::layout_children() {
             m_canvas->layout(ktui::BoxConstraints{w, w, h, h});
             m_canvas->set_offset({0.0f, 0.0f});
         }
-        layout_floating_filmstrip(ease_out_cubic(m_reveal_progress));
+        const bool vis = m_target_revealed || m_reveal_progress > 0.001f;
+        layout_floating_filmstrip(vis);
+        if (m_filmstrip) m_filmstrip->set_opacity(ease_out_cubic(m_reveal_progress));
         return;
     }
 
@@ -991,7 +1006,9 @@ void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
         paint_edge_handle(ctx, 1.0f - eased);
     }
     if (eased > 0.01f && m_filmstrip) {
-        ktui::PaintContext::OffsetScope scope(ctx, m_filmstrip->offset());
+        const ktui::Vec2 slide = floating_slide_offset(eased);
+        const ktui::Vec2 off = m_filmstrip->offset();
+        ktui::PaintContext::OffsetScope scope(ctx, ktui::Vec2{off.x + slide.x, off.y + slide.y});
         m_filmstrip->paint(ctx);
     }
 }

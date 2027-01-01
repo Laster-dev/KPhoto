@@ -326,15 +326,21 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                 if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
             }));
 
-        cards.push_back(make_toggle_card(
-            "启用悬浮缩略图胶片条", "多图浏览时鼠标靠近对应边缘自动悬浮显示，离开自动隐藏且不占画布空间（快捷键 T 切换）",
-            state.show_filmstrip,
-            [&state](bool) {
+        cards.push_back(make_combo_card(
+            "缩略图胶片条模式", "自动隐藏：鼠标靠近边缘延迟滑入，离开缓冲收起且不占空间；常驻停靠：固定占边不遮挡图片（快捷键 T 开关）",
+            {
+                ktui::ComboBoxItem("自动隐藏（悬浮）"),
+                ktui::ComboBoxItem("常驻停靠（固定）"),
+                ktui::ComboBoxItem("隐藏")
+            },
+            state.filmstrip_mode_idx,
+            [&state](int idx) {
+                if (idx == 0 || idx == 1) state.last_active_filmstrip_mode = idx;
                 if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
             }));
 
         cards.push_back(make_combo_card(
-            "悬浮缩略图停靠边缘", "选择缩略图胶片条的悬浮停靠方向（上 / 下 / 左 / 右）",
+            "缩略图胶片条位置", "选择缩略图胶片条停靠的边缘方向（上 / 下 / 左 / 右）",
             {
                 ktui::ComboBoxItem("底部（横向）"),
                 ktui::ComboBoxItem("顶部（横向）"),

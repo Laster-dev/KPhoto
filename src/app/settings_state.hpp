@@ -57,8 +57,9 @@ struct SettingsState {
     ktui::State<int> slideshow_interval_idx{1}; // 0=2s, 1=3s, 2=5s, 3=10s
     ktui::State<bool> upscale_small_images{false};
     ktui::State<bool> loop_navigation{true};
-    ktui::State<bool> show_filmstrip{true};
+    ktui::State<int> filmstrip_mode_idx{0}; // 0=AutoHide (Floating), 1=Docked, 2=Hidden
     ktui::State<int> filmstrip_position_idx{0}; // 0=Bottom, 1=Top, 2=Left, 3=Right
+    int last_active_filmstrip_mode{0}; // remembers AutoHide vs Docked when toggling with T
     ktui::State<bool> always_on_top{false};
 
     // Remembered window geometry & recent file history

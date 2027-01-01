@@ -306,7 +306,8 @@ void reset_default_settings(SettingsState& state) {
     state.slideshow_interval_idx.set(1);
     state.upscale_small_images.set(false);
     state.loop_navigation.set(true);
-    state.show_filmstrip.set(true);
+    state.filmstrip_mode_idx.set(0);
+    state.last_active_filmstrip_mode = 0;
     state.filmstrip_position_idx.set(0);
     state.always_on_top.set(false);
     apply_all_settings(state);
@@ -349,7 +350,14 @@ void load_settings_config(SettingsState& state) {
         else if (key == "slideshow_interval_idx") state.slideshow_interval_idx.set(std::clamp(parse_int(val, 1), 0, 3));
         else if (key == "upscale_small_images") state.upscale_small_images.set(parse_int(val, 0) != 0);
         else if (key == "loop_navigation") state.loop_navigation.set(parse_int(val, 1) != 0);
-        else if (key == "show_filmstrip") state.show_filmstrip.set(parse_int(val, 1) != 0);
+        else if (key == "filmstrip_mode_idx") {
+            const int m = std::clamp(parse_int(val, 0), 0, 2);
+            state.filmstrip_mode_idx.set(m);
+            if (m != 2) state.last_active_filmstrip_mode = m;
+        }
+        else if (key == "show_filmstrip") {
+            if (parse_int(val, 1) == 0) state.filmstrip_mode_idx.set(2);
+        }
         else if (key == "filmstrip_position_idx") state.filmstrip_position_idx.set(std::clamp(parse_int(val, 0), 0, 3));
         else if (key == "always_on_top") state.always_on_top.set(parse_int(val, 0) != 0);
         else if (key == "settings_pivot_idx") state.settings_pivot_idx.set(std::clamp(parse_int(val, 0), 0, 2));
@@ -395,7 +403,7 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "slideshow_interval_idx=%d\n", std::clamp(state.slideshow_interval_idx.get(), 0, 3));
     std::fprintf(fp, "upscale_small_images=%d\n", state.upscale_small_images.get() ? 1 : 0);
     std::fprintf(fp, "loop_navigation=%d\n", state.loop_navigation.get() ? 1 : 0);
-    std::fprintf(fp, "show_filmstrip=%d\n", state.show_filmstrip.get() ? 1 : 0);
+    std::fprintf(fp, "filmstrip_mode_idx=%d\n", std::clamp(state.filmstrip_mode_idx.get(), 0, 2));
     std::fprintf(fp, "filmstrip_position_idx=%d\n", std::clamp(state.filmstrip_position_idx.get(), 0, 3));
     std::fprintf(fp, "always_on_top=%d\n", state.always_on_top.get() ? 1 : 0);
     std::fprintf(fp, "settings_pivot_idx=%d\n", std::clamp(state.settings_pivot_idx.get(), 0, 2));

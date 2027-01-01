@@ -150,9 +150,10 @@ public:
     void set_on_request_tick(std::function<void()> cb);
     void set_filmstrip_config(bool available, FilmstripMode mode, FilmstripPosition pos);
 
-    // Advances pending hysteresis timers & ease-out reveal/scroll animations; returns true if redraw needed
+    // Advances pending hysteresis timers & physics spring / scroll animations; returns true if redraw needed
     [[nodiscard]] bool tick();
     [[nodiscard]] bool needs_tick() const noexcept;
+    [[nodiscard]] bool needs_anim_frame() const noexcept;
 
     void perform_layout() override;
     void paint(ktui::PaintContext& ctx) override;

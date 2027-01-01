@@ -687,7 +687,12 @@ void RenderViewerSplit::set_target_revealed(bool revealed) {
         if (ktui::Window* w = ktui::Window::for_node(this)) w->request_redraw();
         return;
     }
-    notify_tick_needed();
+    // Kick off native VSync animation loop immediately (zero thread sleep latency)
+    m_last_tick_time = std::chrono::steady_clock::now();
+    mark_needs_paint();
+    if (ktui::Window* w = ktui::Window::for_node(this)) {
+        w->request_redraw();
+    }
 }
 
 void RenderViewerSplit::set_filmstrip_config(bool available, FilmstripMode mode, FilmstripPosition pos) {
@@ -732,8 +737,7 @@ void RenderViewerSplit::set_filmstrip_config(bool available, FilmstripMode mode,
     }
 }
 
-bool RenderViewerSplit::needs_tick() const noexcept {
-    if (m_pending_timer != PendingTimer::None) return true;
+bool RenderViewerSplit::needs_anim_frame() const noexcept {
     const float target = (m_available && m_mode == FilmstripMode::AutoHide && m_target_revealed)
         ? 1.0f
         : ((m_available && m_mode == FilmstripMode::Docked) ? 1.0f : 0.0f);
@@ -743,6 +747,10 @@ bool RenderViewerSplit::needs_tick() const noexcept {
     }
     if (m_filmstrip && m_filmstrip->needs_scroll_tick()) return true;
     return false;
+}
+
+bool RenderViewerSplit::needs_tick() const noexcept {
+    return m_pending_timer != PendingTimer::None;
 }
 
 bool RenderViewerSplit::tick() {
@@ -995,6 +1003,11 @@ void RenderViewerSplit::paint_edge_handle(ktui::PaintContext& ctx, float alpha) 
 }
 
 void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
+    // Advance physics spring and smooth scroll right on KerneTile's native VSync frame loop (60-240 FPS)
+    if (needs_anim_frame()) {
+        (void)tick();
+    }
+
     if (m_canvas) {
         ktui::PaintContext::OffsetScope scope(ctx, m_canvas->offset());
         m_canvas->paint(ctx);
@@ -1005,6 +1018,10 @@ void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
         if (m_filmstrip) {
             ktui::PaintContext::OffsetScope scope(ctx, m_filmstrip->offset());
             m_filmstrip->paint(ctx);
+        }
+        if (needs_anim_frame()) {
+            mark_needs_paint();
+            if (ktui::Window* w = ktui::Window::for_node(this)) w->request_redraw();
         }
         return;
     }
@@ -1019,6 +1036,11 @@ void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
         const ktui::Vec2 off = m_filmstrip->offset();
         ktui::PaintContext::OffsetScope scope(ctx, ktui::Vec2{off.x + slide.x, off.y + slide.y});
         m_filmstrip->paint(ctx);
+    }
+
+    if (needs_anim_frame()) {
+        mark_needs_paint();
+        if (ktui::Window* w = ktui::Window::for_node(this)) w->request_redraw();
     }
 }
 

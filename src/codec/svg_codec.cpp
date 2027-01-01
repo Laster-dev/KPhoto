@@ -1,20 +1,19 @@
 #include "svg_codec.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #if defined(KPHOTO_HAS_ZLIB)
 #include <zlib.h>
 #endif
 
-#if defined(KPHOTO_HAS_PLUTOSVG)
-#include <plutosvg.h>
+#if defined(KPHOTO_HAS_LUNASVG)
+#include <lunasvg.h>
 #endif
 
 namespace kphoto {
@@ -53,129 +52,57 @@ bool inflate_gzip_to_string(std::span<const uint8_t> gz, std::string& out) {
 #endif
 }
 
-// Lightweight CSS <style> class inliner so Adobe Illustrator / Figma SVGs (.cls-1 { fill: ... })
-// render accurately in PlutoSVG (which supports inline style="..." attributes).
-void inline_svg_style_classes(std::string& xml) {
-    if (xml.find("<style") == std::string::npos) return;
-
-    auto trim = [](std::string_view sv) -> std::string_view {
-        while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
-        while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
-        return sv;
-    };
-
-    std::vector<std::pair<std::string, std::string>> rules;
-    size_t pos = 0;
-    while ((pos = xml.find("<style", pos)) != std::string::npos) {
-        const size_t open_end = xml.find('>', pos);
-        if (open_end == std::string::npos) break;
-        const size_t close_pos = xml.find("</style>", open_end + 1);
-        if (close_pos == std::string::npos) break;
-
-        std::string css = xml.substr(open_end + 1, close_pos - (open_end + 1));
-        // Strip /* ... */ comments and <![CDATA[ ... ]]>
-        size_t cpos = 0;
-        while ((cpos = css.find("/*")) != std::string::npos) {
-            const size_t cend = css.find("*/", cpos + 2);
-            if (cend == std::string::npos) { css.erase(cpos); break; }
-            css.erase(cpos, cend + 2 - cpos);
-        }
-        if (size_t cd = css.find("<![CDATA["); cd != std::string::npos) {
-            css.erase(cd, 9);
-            if (size_t cde = css.find("]]>"); cde != std::string::npos) css.erase(cde, 3);
-        }
-
-        size_t rpos = 0;
-        while (rpos < css.size()) {
-            const size_t lb = css.find('{', rpos);
-            if (lb == std::string::npos) break;
-            const size_t rb = css.find('}', lb + 1);
-            if (rb == std::string::npos) break;
-            const std::string_view selectors = trim(std::string_view(css).substr(rpos, lb - rpos));
-            std::string body(trim(std::string_view(css).substr(lb + 1, rb - lb - 1)));
-            if (!body.empty() && body.back() != ';') body.push_back(';');
-
-            size_t spos = 0;
-            while (spos < selectors.size()) {
-                const size_t comma = selectors.find(',', spos);
-                const std::string_view sel = trim(selectors.substr(
-                    spos, (comma == std::string_view::npos) ? (selectors.size() - spos) : (comma - spos)));
-                if (sel.size() > 1 && sel.front() == '.') {
-                    rules.emplace_back(std::string(sel.substr(1)), body);
-                }
-                if (comma == std::string_view::npos) break;
-                spos = comma + 1;
-            }
-            rpos = rb + 1;
-        }
-        pos = close_pos + 8;
-    }
-
-    if (rules.empty()) return;
-
-    // Replace class="..." on tags by appending matched CSS rules into inline style="..."
-    std::string out;
-    out.reserve(xml.size() + 512);
-    size_t i = 0;
-    while (i < xml.size()) {
-        const size_t lt = xml.find('<', i);
-        if (lt == std::string::npos) {
-            out.append(xml, i, std::string::npos);
-            break;
-        }
-        out.append(xml, i, lt - i);
-        const size_t gt = xml.find('>', lt + 1);
-        if (gt == std::string::npos) {
-            out.append(xml, lt, std::string::npos);
-            break;
-        }
-        std::string tag = xml.substr(lt, gt - lt + 1);
-        const size_t cls_pos = tag.find("class=");
-        if (cls_pos != std::string::npos && cls_pos + 7 < tag.size()) {
-            const char q = tag[cls_pos + 6];
-            if (q == '"' || q == '\'') {
-                const size_t qend = tag.find(q, cls_pos + 7);
-                if (qend != std::string::npos) {
-                    const std::string_view cls_val(tag.data() + cls_pos + 7, qend - (cls_pos + 7));
-                    std::string merged_css;
-                    size_t tok = 0;
-                    while (tok < cls_val.size()) {
-                        while (tok < cls_val.size() && std::isspace(static_cast<unsigned char>(cls_val[tok]))) ++tok;
-                        size_t tend = tok;
-                        while (tend < cls_val.size() && !std::isspace(static_cast<unsigned char>(cls_val[tend]))) ++tend;
-                        if (tend > tok) {
-                            const std::string_view cname = cls_val.substr(tok, tend - tok);
-                            for (const auto& kv : rules) {
-                                if (kv.first == cname) merged_css += kv.second;
-                            }
-                        }
-                        tok = tend;
-                    }
-                    if (!merged_css.empty()) {
-                        const size_t st_pos = tag.find("style=");
-                        if (st_pos != std::string::npos && st_pos + 7 < tag.size() &&
-                            (tag[st_pos + 6] == '"' || tag[st_pos + 6] == '\'')) {
-                            tag.insert(st_pos + 7, merged_css);
-                        } else {
-                            const size_t insert_at = (tag.size() >= 2 && tag[tag.size() - 2] == '/')
-                                ? (tag.size() - 2) : (tag.size() - 1);
-                            tag.insert(insert_at, " style=\"" + merged_css + "\"");
-                        }
-                    }
-                }
-            }
-        }
-        out += tag;
-        i = gt + 1;
-    }
-    xml = std::move(out);
+#if defined(KPHOTO_HAS_LUNASVG)
+void register_system_svg_fonts_once() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        auto try_reg = [](const char* family, bool bold, bool italic, const char* path) {
+            (void)lunasvg_add_font_face_from_file(family, bold, italic, path);
+        };
+#if defined(_WIN32)
+        // Default fallback font ("") + common Windows sans/serif/mono families
+        try_reg("", false, false, "C:\\Windows\\Fonts\\segoeui.ttf");
+        try_reg("", true,  false, "C:\\Windows\\Fonts\\segoeuib.ttf");
+        try_reg("", false, true,  "C:\\Windows\\Fonts\\segoeuii.ttf");
+        try_reg("sans-serif", false, false, "C:\\Windows\\Fonts\\arial.ttf");
+        try_reg("sans-serif", true,  false, "C:\\Windows\\Fonts\\arialbd.ttf");
+        try_reg("Arial",      false, false, "C:\\Windows\\Fonts\\arial.ttf");
+        try_reg("Arial",      true,  false, "C:\\Windows\\Fonts\\arialbd.ttf");
+        try_reg("Calibri",    false, false, "C:\\Windows\\Fonts\\calibri.ttf");
+        try_reg("Calibri",    true,  false, "C:\\Windows\\Fonts\\calibrib.ttf");
+        try_reg("Segoe UI",   false, false, "C:\\Windows\\Fonts\\segoeui.ttf");
+        try_reg("Segoe UI",   true,  false, "C:\\Windows\\Fonts\\segoeuib.ttf");
+        try_reg("serif",      false, false, "C:\\Windows\\Fonts\\times.ttf");
+        try_reg("serif",      true,  false, "C:\\Windows\\Fonts\\timesbd.ttf");
+        try_reg("Times New Roman", false, false, "C:\\Windows\\Fonts\\times.ttf");
+        try_reg("Times New Roman", true,  false, "C:\\Windows\\Fonts\\timesbd.ttf");
+        try_reg("monospace",  false, false, "C:\\Windows\\Fonts\\consola.ttf");
+        try_reg("Consolas",   false, false, "C:\\Windows\\Fonts\\consola.ttf");
+        try_reg("Microsoft YaHei", false, false, "C:\\Windows\\Fonts\\msyh.ttc");
+#elif defined(__APPLE__)
+        try_reg("",           false, false, "/System/Library/Fonts/Helvetica.ttc");
+        try_reg("sans-serif", false, false, "/System/Library/Fonts/Helvetica.ttc");
+        try_reg("Arial",      false, false, "/System/Library/Fonts/Supplemental/Arial.ttf");
+        try_reg("serif",      false, false, "/System/Library/Fonts/Times.ttc");
+        try_reg("Times New Roman", false, false, "/System/Library/Fonts/Supplemental/Times New Roman.ttf");
+        try_reg("monospace",  false, false, "/System/Library/Fonts/Menlo.ttc");
+#else
+        try_reg("",           false, false, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        try_reg("",           true,  false, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+        try_reg("sans-serif", false, false, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        try_reg("serif",      false, false, "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf");
+        try_reg("monospace",  false, false, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+        try_reg("",           false, false, "/usr/share/fonts/TTF/DejaVuSans.ttf");
+#endif
+    });
 }
+#endif
 
 class SvgCodec final : public IImageCodec {
 public:
     const char* name() const noexcept override {
-#if defined(KPHOTO_HAS_PLUTOSVG)
-        return "PlutoSVG";
+#if defined(KPHOTO_HAS_LUNASVG)
+        return "LunaSVG";
 #else
         return "KerneTile-SVG";
 #endif
@@ -200,30 +127,28 @@ public:
             return false;
         }
 
-#if defined(KPHOTO_HAS_PLUTOSVG)
-        inline_svg_style_classes(xml);
-        plutosvg_document_t* doc = plutosvg_document_load_from_data(
-            xml.data(), static_cast<int>(xml.size()), -1.0f, -1.0f, nullptr, nullptr);
+#if defined(KPHOTO_HAS_LUNASVG)
+        register_system_svg_fonts_once();
+
+        auto doc = lunasvg::Document::loadFromData(xml.data(), xml.size());
         if (!doc) {
-            out.error_message = "PlutoSVG 解析 SVG 文档失败";
+            out.error_message = "LunaSVG 解析 SVG 文档失败";
             return false;
         }
 
-        float iw = plutosvg_document_get_width(doc);
-        float ih = plutosvg_document_get_height(doc);
+        float iw = doc->width();
+        float ih = doc->height();
         if (!std::isfinite(iw) || iw <= 0.0f || !std::isfinite(ih) || ih <= 0.0f) {
-            plutovg_rect_t ext{};
-            if (plutosvg_document_extents(doc, nullptr, &ext) && ext.w > 0.0f && ext.h > 0.0f) {
-                iw = ext.w;
-                ih = ext.h;
+            const auto box = doc->boundingBox();
+            if (box.w > 0.0f && box.h > 0.0f) {
+                iw = box.w;
+                ih = box.h;
             } else {
                 iw = 512.0f;
                 ih = 512.0f;
             }
         }
 
-        // Rasterize small SVG icons at crisp 1024px long-edge for main viewing,
-        // or respect opt.max_dimension for thumbnails / large SVGs.
         const uint32_t max_cap = (opt.max_dimension > 0) ? opt.max_dimension : 2048u;
         const float max_dim = std::max(iw, ih);
         float target_max = max_dim;
@@ -236,27 +161,24 @@ public:
         const int rw = std::clamp(static_cast<int>(std::lround(iw * scale)), 1, static_cast<int>(max_cap));
         const int rh = std::clamp(static_cast<int>(std::lround(ih * scale)), 1, static_cast<int>(max_cap));
 
-        plutovg_surface_t* surface = plutosvg_document_render_to_surface(
-            doc, nullptr, rw, rh, nullptr, nullptr, nullptr);
-        plutosvg_document_destroy(doc);
-        if (!surface) {
-            out.error_message = "PlutoSVG 渲染失败";
+        lunasvg::Bitmap bmp = doc->renderToBitmap(rw, rh, 0x00000000u);
+        if (bmp.isNull() || bmp.width() <= 0 || bmp.height() <= 0) {
+            out.error_message = "LunaSVG 渲染失败";
             return false;
         }
 
-        const int sw = plutovg_surface_get_width(surface);
-        const int sh = plutovg_surface_get_height(surface);
-        const int stride = plutovg_surface_get_stride(surface);
-        const unsigned char* argb = plutovg_surface_get_data(surface);
-        if (!argb || sw <= 0 || sh <= 0) {
-            plutovg_surface_destroy(surface);
-            out.error_message = "PlutoSVG 输出缓冲区无效";
-            return false;
-        }
+        bmp.convertToRGBA();
+        const int sw = bmp.width();
+        const int sh = bmp.height();
+        const int stride = bmp.stride();
+        const uint8_t* src = bmp.data();
 
         std::vector<uint8_t> rgba(static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u);
-        plutovg_convert_argb_to_rgba(rgba.data(), argb, sw, sh, stride);
-        plutovg_surface_destroy(surface);
+        for (int y = 0; y < sh; ++y) {
+            std::memcpy(rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(sw) * 4u,
+                        src + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                        static_cast<size_t>(sw) * 4u);
+        }
 
         out.is_svg = false;
         out.original_width = static_cast<uint32_t>(sw);

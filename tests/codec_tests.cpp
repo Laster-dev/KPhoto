@@ -909,14 +909,14 @@ void test_svgz_pcx_wbmp_and_advanced_textures(const kphoto::CodecRegistry& codec
         auto dec = codecs.decode_memory(svgz, "icon.svgz");
         CHECK(dec.ok() && dec.format == kphoto::ImageFormat::Svg &&
               dec.original_width == dec.original_height * 2 && dec.original_width >= 64,
-              "SVGZ decompressed & rendered via PlutoSVG with CSS <style> and 2:1 aspect");
-#if defined(KPHOTO_HAS_PLUTOSVG)
+              "SVGZ decompressed & rendered via LunaSVG with CSS <style> and 2:1 aspect");
+#if defined(KPHOTO_HAS_LUNASVG)
         if (dec.ok() && dec.buffer && dec.buffer->valid()) {
-            CHECK(dec.codec_name == "PlutoSVG", "PlutoSVG codec used for SVG/SVGZ");
+            CHECK(dec.codec_name == "LunaSVG", "LunaSVG codec used for SVG/SVGZ");
             // Verify CSS .r { fill: #ff0000; } was rendered as pure red
             CHECK(dec.buffer->pixels[0] == 255 && dec.buffer->pixels[1] == 0 && dec.buffer->pixels[2] == 0 &&
                   dec.buffer->pixels[3] == 255,
-                  "PlutoSVG rendered CSS <style> red rect accurately");
+                  "LunaSVG rendered CSS <style> red rect accurately");
         }
 #endif
     }

@@ -176,7 +176,6 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
         if (b.primary_pill) {
             const ktui::Color bg = prs ? pill_prs : (hov ? pill_hov : pill_bg);
             ctx.draw_rect(b.rect, bg, 6.0f, 0.0f);
-            ctx.draw_rect(b.rect, pill_border, 6.0f, 1.0f);
         } else if (prs) {
             ctx.draw_rect(b.rect, icon_prs, 6.0f, 0.0f);
         } else if (hov) {
@@ -477,7 +476,6 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
 
         if (b.pill) {
             ctx.draw_rect(b.rect, prs ? icon_prs : (hov ? toggle_bg : pill_bg), 5.0f, 0.0f);
-            ctx.draw_rect(b.rect, pill_border, 5.0f, 1.0f);
         } else if (b.toggle && b.checked) {
             ctx.draw_rect(b.rect, toggle_bg, 6.0f, 0.0f);
         } else if (prs) {

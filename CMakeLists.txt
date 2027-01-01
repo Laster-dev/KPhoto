@@ -88,6 +88,7 @@ endif()
 
 add_executable(KPhoto WIN32
     src/main.cpp
+    resources/kphoto.rc
 )
 target_compile_definitions(KPhoto PRIVATE
     KPHOTO_APP_VERSION="${PROJECT_VERSION}"

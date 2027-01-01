@@ -887,9 +887,14 @@ int PhotoApp::run(int argc, char** argv) {
 
     m_win->on_resize([this](ktui::Vec2 sz) {
         const bool fs = m_win->is_fullscreen();
-        if (!fs && sz.x >= 600.0f && sz.y >= 400.0f) {
+        const bool maximized = m_win->is_maximized();
+        const bool minimized = m_win->is_minimized();
+        if (!fs && !maximized && !minimized && sz.x >= 600.0f && sz.y >= 400.0f) {
             m_settings.window_width = sz.x;
             m_settings.window_height = sz.y;
+        }
+        if (!fs && !minimized) {
+            m_settings.window_maximized = maximized;
         }
         if (m_snap.is_fullscreen != fs) {
             m_snap.is_fullscreen = fs;
@@ -927,6 +932,9 @@ int PhotoApp::run(int argc, char** argv) {
     }
 
     m_win->show();
+    if (m_settings.window_maximized) {
+        m_win->maximize();
+    }
     const int rc = m_app.run();
     save_settings_config(m_settings);
     stop_background_workers();

@@ -353,6 +353,7 @@ void load_settings_config(SettingsState& state) {
         else if (key == "settings_pivot_idx") state.settings_pivot_idx.set(std::clamp(parse_int(val, 0), 0, 2));
         else if (key == "window_width") state.window_width = static_cast<float>(std::clamp(parse_double(val, 1120.0), 600.0, 3840.0));
         else if (key == "window_height") state.window_height = static_cast<float>(std::clamp(parse_double(val, 720.0), 400.0, 2160.0));
+        else if (key == "window_maximized") state.window_maximized = (parse_int(val, 0) != 0);
         else if (key.size() > 7 && key.substr(0, 7) == "recent_" && !val.empty()) {
             if (state.recent_files.size() < kMaxRecentFiles) {
                 state.recent_files.emplace_back(val);
@@ -397,6 +398,7 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "settings_pivot_idx=%d\n", std::clamp(state.settings_pivot_idx.get(), 0, 2));
     std::fprintf(fp, "window_width=%.0f\n", std::clamp(state.window_width, 600.0f, 3840.0f));
     std::fprintf(fp, "window_height=%.0f\n", std::clamp(state.window_height, 400.0f, 2160.0f));
+    std::fprintf(fp, "window_maximized=%d\n", state.window_maximized ? 1 : 0);
     const size_t n_recent = std::min(state.recent_files.size(), kMaxRecentFiles);
     for (size_t i = 0; i < n_recent; ++i) {
         if (!state.recent_files[i].empty()) {

@@ -63,6 +63,7 @@ struct SettingsState {
     // Remembered window geometry & recent file history
     float window_width{1120.0f};
     float window_height{720.0f};
+    bool window_maximized{false};
     std::vector<std::string> recent_files;
     ktui::State<std::string> file_assoc_status_text{};
 };

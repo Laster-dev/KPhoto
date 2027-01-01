@@ -32,43 +32,88 @@ std::string format_file_size(uint64_t bytes) {
     return buf;
 }
 
-std::string build_info_text(const kphoto::DecodedImage& img) {
-    if (!img.ok()) {
-        return std::string("加载失败：") + img.error_message;
-    }
-    std::string out;
-    out += "文件：" + img.file_name + "\n";
-    out += "格式：" + std::string(kphoto::image_format_name(img.format));
-    if (!img.codec_name.empty()) {
-        out += " (" + img.codec_name + ")";
-    }
-    out += "\n";
-
-    char dim_buf[64];
-    std::snprintf(dim_buf, sizeof(dim_buf), "%u × %u px", img.original_width, img.original_height);
-    out += std::string("尺寸：") + dim_buf + "\n";
-    out += "大小：" + format_file_size(img.file_size_bytes) + "\n";
-    if (img.is_animated()) {
-        out += "动图：" + std::to_string(img.frame_count()) + " 帧\n";
-    }
-
-    if (img.exif.present) {
-        out += "\nEXIF 拍摄信息\n";
-        if (!img.exif.make.empty() || !img.exif.model.empty()) {
-            std::string cam = img.exif.model;
-            if (!img.exif.make.empty() && cam.find(img.exif.make) == std::string::npos) {
-                cam = img.exif.make + (cam.empty() ? "" : (" " + cam));
+ktui::WidgetPtr build_info_dialog_content(const kphoto::DecodedImage* img, const std::string& full_path) {
+    auto make_row = [](const std::string& label, const std::string& value) -> ktui::WidgetPtr {
+        return ktui::HStack {
+            ktui::Box {
+                ktui::Text(label)
+                    .font_size(13.0f)
+                    .color(ktui::ThemeContext::current().colors.text_secondary)
             }
-            out += "相机：" + cam + "\n";
+            .width(72.0f),
+            ktui::Expanded {
+                ktui::Text(value)
+                    .font_size(13.0f)
+                    .color(ktui::ThemeContext::current().colors.text_primary)
+            }
         }
-        if (!img.exif.date_time.empty()) out += "时间：" + img.exif.date_time + "\n";
-        if (!img.exif.focal_length.empty()) out += "焦距：" + img.exif.focal_length + "\n";
-        if (!img.exif.f_number.empty()) out += "光圈：" + img.exif.f_number + "\n";
-        if (!img.exif.exposure_time.empty()) out += "快门：" + img.exif.exposure_time + "\n";
-        if (img.exif.iso > 0) out += "ISO：" + std::to_string(img.exif.iso) + "\n";
-        if (!img.exif.software.empty()) out += "软件：" + img.exif.software + "\n";
+        .align_items(ktui::AlignItems::FlexStart)
+        .spacing(8.0f);
+    };
+
+    std::vector<ktui::WidgetPtr> rows;
+    if (!img) {
+        rows.push_back(
+            ktui::Text("当前尚未打开图片。打开图片后，此处将显示格式、分辨率、文件大小及 EXIF 拍摄参数。")
+                .font_size(13.0f)
+                .color(ktui::ThemeContext::current().colors.text_secondary)
+        );
+    } else if (!img->ok()) {
+        rows.push_back(
+            ktui::Text(std::string("加载失败：") + img->error_message)
+                .font_size(13.0f)
+                .color(ktui::ThemeContext::current().colors.text_secondary)
+        );
+    } else {
+        rows.push_back(make_row("文件名称", img->file_name));
+
+        std::string fmt = kphoto::image_format_name(img->format);
+        if (!img->codec_name.empty()) {
+            fmt += " (" + img->codec_name + ")";
+        }
+        rows.push_back(make_row("图像格式", fmt));
+
+        char dim_buf[64];
+        std::snprintf(dim_buf, sizeof(dim_buf), "%u × %u px", img->original_width, img->original_height);
+        rows.push_back(make_row("分辨率", dim_buf));
+        rows.push_back(make_row("文件大小", format_file_size(img->file_size_bytes)));
+
+        if (img->is_animated()) {
+            rows.push_back(make_row("动画帧数", std::to_string(img->frame_count()) + " 帧"));
+        }
+        if (!full_path.empty()) {
+            rows.push_back(make_row("文件路径", full_path));
+        }
+
+        if (img->exif.present) {
+            rows.push_back(
+                ktui::Box {
+                    ktui::Text("EXIF 拍摄信息")
+                        .font_size(13.0f)
+                        .font_weight(ktui::FontWeight::SemiBold)
+                        .color(ktui::ThemeContext::current().colors.text_primary)
+                }
+                .padding(8.0f, 0.0f, 2.0f, 0.0f)
+            );
+            if (!img->exif.make.empty() || !img->exif.model.empty()) {
+                std::string cam = img->exif.model;
+                if (!img->exif.make.empty() && cam.find(img->exif.make) == std::string::npos) {
+                    cam = img->exif.make + (cam.empty() ? "" : (" " + cam));
+                }
+                rows.push_back(make_row("相机型号", cam));
+            }
+            if (!img->exif.date_time.empty()) rows.push_back(make_row("拍摄时间", img->exif.date_time));
+            if (!img->exif.focal_length.empty()) rows.push_back(make_row("焦距", img->exif.focal_length));
+            if (!img->exif.f_number.empty()) rows.push_back(make_row("光圈", img->exif.f_number));
+            if (!img->exif.exposure_time.empty()) rows.push_back(make_row("快门速度", img->exif.exposure_time));
+            if (img->exif.iso > 0) rows.push_back(make_row("ISO", std::to_string(img->exif.iso)));
+            if (!img->exif.software.empty()) rows.push_back(make_row("处理软件", img->exif.software));
+        }
     }
-    return out;
+
+    return ktui::VStack(std::move(rows))
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(8.0f);
 }
 
 void reveal_file_in_os(const std::string& utf8_path) {
@@ -130,11 +175,10 @@ int main(int argc, char** argv) {
     ktui::State<bool> show_bottom_bar{true};
     ktui::State<bool> show_viewer{true};
     ktui::State<bool> in_settings_state{false};
-    ktui::State<bool> info_panel_open{false};
     ktui::State<bool> is_dark_state{true};
     ktui::State<bool> always_on_top_state{false};
     ktui::State<int> backdrop_idx_state{0};
-    ktui::State<std::string> info_body{"打开图片后，此处将显示格式、分辨率、文件大小及 EXIF 拍摄参数。"};
+    uint64_t info_dialog_overlay_id{0};
 
     auto canvas = std::make_shared<kphoto::RenderPhotoCanvas>();
     std::shared_ptr<kphoto::RenderPhotoTopBar> top_bar;
@@ -180,7 +224,6 @@ int main(int argc, char** argv) {
         } else {
             snap.index_text.clear();
         }
-        info_body.set(build_info_text(*decoded));
         update_zoom_readout(canvas->current_zoom_percent());
     };
 
@@ -225,7 +268,6 @@ int main(int argc, char** argv) {
             char dbuf[48];
             std::snprintf(dbuf, sizeof(dbuf), "%u × %u", canvas->image()->original_width, canvas->image()->original_height);
             snap.dimensions_text = dbuf;
-            info_body.set(build_info_text(*canvas->image()));
             sync_chrome();
         }
     };
@@ -235,14 +277,49 @@ int main(int argc, char** argv) {
             char dbuf[48];
             std::snprintf(dbuf, sizeof(dbuf), "%u × %u", canvas->image()->original_width, canvas->image()->original_height);
             snap.dimensions_text = dbuf;
-            info_body.set(build_info_text(*canvas->image()));
             sync_chrome();
         }
     };
+    auto close_info_dialog = [&]() {
+        if (info_dialog_overlay_id != 0) {
+            win->hide_overlay(info_dialog_overlay_id);
+            info_dialog_overlay_id = 0;
+        }
+        if (snap.info_open) {
+            snap.info_open = false;
+            sync_chrome();
+        }
+    };
+
     actions.on_toggle_info = [&](bool on) {
-        snap.info_open = on;
-        info_panel_open.set(on);
+        if (!on || info_dialog_overlay_id != 0) {
+            close_info_dialog();
+            return;
+        }
+        snap.info_open = true;
         sync_chrome();
+
+        auto dlg = ktui::ContentDialog("图片信息")
+            .child(build_info_dialog_content(canvas->image().get(), current_path))
+            .close_button("关闭")
+            .width(440.0f)
+            .dismiss_on_outside_click(true)
+            .on_result([&](ktui::ContentDialogResult res) {
+                info_dialog_overlay_id = 0;
+                snap.info_open = false;
+                if (res == ktui::ContentDialogResult::Primary && !current_path.empty()) {
+                    ktui::Clipboard::set_text(current_path);
+                }
+                sync_chrome();
+            });
+        if (!current_path.empty()) {
+            dlg.primary_button("复制路径");
+        }
+        info_dialog_overlay_id = dlg.show(win.get());
+        if (info_dialog_overlay_id == 0) {
+            snap.info_open = false;
+            sync_chrome();
+        }
     };
     actions.on_toggle_fullscreen = [&](bool on) {
         win->set_fullscreen(on);
@@ -252,8 +329,7 @@ int main(int argc, char** argv) {
         show_top_bar.set(!fs);
         show_bottom_bar.set(!fs);
         if (fs) {
-            snap.info_open = false;
-            info_panel_open.set(false);
+            close_info_dialog();
         }
         canvas->set_fullscreen_mode(fs);
         sync_chrome();
@@ -266,6 +342,9 @@ int main(int argc, char** argv) {
     };
     auto set_settings_page = [&](bool open) {
         if (snap.in_settings == open) return;
+        if (open) {
+            close_info_dialog();
+        }
         if (open && win->is_fullscreen()) {
             win->set_fullscreen(false);
             win->set_show_titlebar(true);
@@ -376,6 +455,10 @@ int main(int argc, char** argv) {
         return false;
     });
     fm.register_shortcut({ktui::LogicalKey::escape}, [&]() {
+        if (info_dialog_overlay_id != 0) {
+            close_info_dialog();
+            return true;
+        }
         if (snap.in_settings) {
             set_settings_page(false);
             return true;
@@ -387,33 +470,6 @@ int main(int argc, char** argv) {
         return false;
     });
 
-    auto info_panel = ktui::Visibility {
-        ktui::Box {
-            ktui::Box {
-                ktui::ScrollView {
-                    ktui::VStack {
-                        ktui::Text("图片信息")
-                            .font_size(15.0f)
-                            .font_weight(ktui::FontWeight::SemiBold),
-                        ktui::Text(info_body.get())
-                            .font_size(12.5f)
-                            .color(ktui::ThemeContext::current().colors.text_secondary)
-                            .bind(&ktui::RenderText::set_text, info_body)
-                    }
-                    .align_items(ktui::AlignItems::Stretch)
-                    .spacing(10.0f)
-                }
-            }
-            .theme_card(true)
-            .corner_radius(8.0f)
-            .padding(16.0f)
-            .width(268.0f)
-        }
-        .padding(4.0f, 12.0f, 8.0f, 0.0f)
-    }
-    .visible(false)
-    .bind(&ktui::RenderVisibility::set_visible, info_panel_open);
-
     ktui::WidgetPtr top_bar_w = ktui::Visibility {
         std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoTopBar>>(top_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_top_bar);
@@ -423,12 +479,7 @@ int main(int argc, char** argv) {
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_bottom_bar);
 
     ktui::WidgetPtr viewer_page = ktui::Visibility {
-        ktui::HStack {
-            ktui::Expanded { std::move(canvas_w) },
-            std::move(info_panel)
-        }
-        .align_items(ktui::AlignItems::Stretch)
-        .spacing(0.0f)
+        std::move(canvas_w)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_viewer);
 
     ktui::WidgetPtr settings_page = ktui::Visibility {

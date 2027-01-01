@@ -2,6 +2,7 @@
 #include "app/settings_page.hpp"
 #include "app/settings_state.hpp"
 #include "codec/codec_registry.hpp"
+#include "codec/image_encoder.hpp"
 #include "icons.hpp"
 #include "kernetile.hpp"
 #include "viewer/photo_canvas.hpp"
@@ -297,11 +298,13 @@ int main(int argc, char** argv) {
         sync_chrome();
     };
 
-    // Background async image loader + folder scanner (never blocks UI thread)
+    // Background async image loader + folder scanner + neighbor preloader (never blocks UI thread)
     struct LoadRequest {
         uint64_t generation{0};
         std::string path;
         bool rescan_folder{false};
+        std::string preload_next;
+        std::string preload_prev;
     };
     std::mutex loader_mtx;
     std::condition_variable loader_cv;
@@ -309,6 +312,77 @@ int main(int argc, char** argv) {
     bool has_pending_load{false};
     LoadRequest pending_load{};
     std::atomic<uint64_t> active_load_gen{0};
+
+    // Small neighbor preload cache (up to 3 entries, consumed on hit to avoid mutating shared buffers)
+    std::mutex preload_mtx;
+    std::vector<std::pair<std::string, std::shared_ptr<kphoto::DecodedImage>>> preload_cache;
+    auto take_preloaded = [&](const std::string& path) -> std::shared_ptr<kphoto::DecodedImage> {
+        std::lock_guard<std::mutex> lk(preload_mtx);
+        for (auto it = preload_cache.begin(); it != preload_cache.end(); ++it) {
+            if (it->first == path) {
+                auto img = std::move(it->second);
+                preload_cache.erase(it);
+                return img;
+            }
+        }
+        return nullptr;
+    };
+    auto has_preloaded = [&](const std::string& path) -> bool {
+        std::lock_guard<std::mutex> lk(preload_mtx);
+        for (const auto& kv : preload_cache) {
+            if (kv.first == path) return true;
+        }
+        return false;
+    };
+    auto put_preloaded = [&](const std::string& path, std::shared_ptr<kphoto::DecodedImage> img) {
+        if (path.empty() || !img || !img->ok()) return;
+        std::lock_guard<std::mutex> lk(preload_mtx);
+        for (auto& kv : preload_cache) {
+            if (kv.first == path) {
+                kv.second = std::move(img);
+                return;
+            }
+        }
+        if (preload_cache.size() >= 3) {
+            preload_cache.erase(preload_cache.begin());
+        }
+        preload_cache.emplace_back(path, std::move(img));
+    };
+    auto clear_preload_cache = [&]() {
+        std::lock_guard<std::mutex> lk(preload_mtx);
+        preload_cache.clear();
+    };
+
+    // Slideshow timer state (0% CPU when inactive)
+    std::mutex slideshow_mtx;
+    std::condition_variable slideshow_cv;
+    bool slideshow_stop{false};
+    bool slideshow_active{false};
+    uint64_t slideshow_reset_seq{0};
+    auto slideshow_interval_ms = [&]() -> int {
+        static constexpr int kIntervalsMs[4] = {2000, 3000, 5000, 10000};
+        const int idx = std::clamp(settings_state.slideshow_interval_idx.get(), 0, 3);
+        return kIntervalsMs[idx];
+    };
+    auto set_slideshow_active = [&](bool active) {
+        if (active && navigator.count() <= 1) active = false;
+        {
+            std::lock_guard<std::mutex> lk(slideshow_mtx);
+            slideshow_active = active;
+            ++slideshow_reset_seq;
+        }
+        slideshow_cv.notify_all();
+        if (snap.slideshow_active != active) {
+            snap.slideshow_active = active;
+            sync_chrome();
+        }
+    };
+    auto reset_slideshow_timer = [&]() {
+        std::lock_guard<std::mutex> lk(slideshow_mtx);
+        if (!slideshow_active) return;
+        ++slideshow_reset_seq;
+        slideshow_cv.notify_all();
+    };
 
     // Animation ticker wakeup state (0% CPU when viewing static images)
     std::mutex anim_mtx;
@@ -341,8 +415,11 @@ int main(int argc, char** argv) {
             }
             if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
 
-            // Phase 1: Decode image on worker thread and deliver immediately
-            auto decoded = std::make_shared<kphoto::DecodedImage>(codecs.decode_file(req.path));
+            // Phase 1: Decode image on worker thread (or consume preloaded hit) and deliver immediately
+            auto decoded = take_preloaded(req.path);
+            if (!decoded) {
+                decoded = std::make_shared<kphoto::DecodedImage>(codecs.decode_file(req.path));
+            }
             if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
 
             const uint64_t gen = req.generation;
@@ -382,10 +459,15 @@ int main(int argc, char** argv) {
             });
 
             // Phase 2: Scan sibling folder in background after image is already visible
+            std::string preload_next = req.preload_next;
+            std::string preload_prev = req.preload_prev;
             if (req.rescan_folder) {
                 auto scanned = std::make_shared<kphoto::FolderNavigator>();
+                scanned->set_loop_navigation(settings_state.loop_navigation.get());
                 scanned->scan_for_file(req.path);
                 if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
+                preload_next = scanned->peek(1);
+                preload_prev = scanned->peek(-1);
                 ktui::Application::post_task_if_alive([&, gen, scanned]() {
                     if (gen != active_load_gen.load(std::memory_order_acquire)) return;
                     navigator = std::move(*scanned);
@@ -399,11 +481,33 @@ int main(int argc, char** argv) {
                     sync_chrome();
                 });
             }
+
+            // Phase 3: Opportunistically preload immediate neighbor images while idle
+            const std::string neighbors[2] = {preload_next, preload_prev};
+            for (const auto& nb : neighbors) {
+                if (nb.empty() || nb == req.path) continue;
+                if (req.generation != active_load_gen.load(std::memory_order_acquire)) break;
+                {
+                    std::lock_guard<std::mutex> lk(loader_mtx);
+                    if (loader_stop || has_pending_load) break;
+                }
+                if (has_preloaded(nb)) continue;
+                auto pre = std::make_shared<kphoto::DecodedImage>(codecs.decode_file(nb));
+                if (pre && pre->ok()) {
+                    put_preloaded(nb, std::move(pre));
+                }
+            }
         }
     });
 
     auto open_image_file = [&](const std::string& path, bool rescan_folder) {
         if (path.empty()) return;
+        if (rescan_folder) {
+            clear_preload_cache();
+            set_slideshow_active(false);
+        } else {
+            reset_slideshow_timer();
+        }
         const uint64_t gen = active_load_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
         const std::string fname = extract_file_name(path);
         snap.file_name = fname.empty() ? "KPhoto" : fname;
@@ -413,7 +517,13 @@ int main(int argc, char** argv) {
         sync_chrome();
         {
             std::lock_guard<std::mutex> lk(loader_mtx);
-            pending_load = LoadRequest{gen, path, rescan_folder};
+            pending_load = LoadRequest{
+                gen,
+                path,
+                rescan_folder,
+                rescan_folder ? std::string{} : navigator.peek(1),
+                rescan_folder ? std::string{} : navigator.peek(-1)
+            };
             has_pending_load = true;
         }
         loader_cv.notify_one();
@@ -459,6 +569,7 @@ int main(int argc, char** argv) {
         canvas->set_wheel_behavior(static_cast<kphoto::WheelBehavior>(settings_state.wheel_behavior_idx.get()));
         canvas->set_upscale_small_images(settings_state.upscale_small_images.get());
         navigator.set_loop_navigation(settings_state.loop_navigation.get());
+        reset_slideshow_timer();
         win->request_redraw();
     };
 
@@ -512,16 +623,54 @@ int main(int argc, char** argv) {
         canvas->flip(false);
         win->request_redraw();
     };
+    actions.on_toggle_slideshow = [&]() {
+        set_slideshow_active(!snap.slideshow_active);
+    };
+    actions.on_save_as = [&]() {
+        const auto img = canvas->image();
+        if (!img || !img->ok() || img->is_svg || !img->buffer || !img->buffer->valid()) return;
+
+        ktui::FileDialogOptions opt{};
+        opt.kind = ktui::FileDialogKind::SaveFile;
+        opt.title = "另存为 - KPhoto";
+        opt.filters = {
+            {"PNG 图像", "*.png"},
+            {"BMP 位图", "*.bmp"},
+        };
+        if (!current_path.empty()) {
+            const size_t sep = current_path.find_last_of("\\/");
+            if (sep != std::string::npos) {
+                opt.default_dir = current_path.substr(0, sep);
+            }
+            std::string stem = (sep == std::string::npos) ? current_path : current_path.substr(sep + 1);
+            const size_t dot = stem.find_last_of('.');
+            if (dot != std::string::npos && dot > 0) {
+                stem = stem.substr(0, dot);
+            }
+            opt.default_name = stem + ".png";
+        } else {
+            opt.default_name = "image.png";
+        }
+
+        ktui::FileDialog::save_file(opt, [img](const ktui::FileDialogResult& res) {
+            if (!res.accepted || res.paths.empty()) return;
+            std::string err;
+            (void)kphoto::save_image_to_file(*img->buffer, res.first_path(), &err);
+        });
+    };
     actions.on_copy_image = [&]() {
         copy_image_to_clipboard(canvas->image().get());
     };
     actions.on_delete_file = [&]() {
         if (current_path.empty()) return;
         if (!move_file_to_recycle_bin(current_path)) return;
+        clear_preload_cache();
         const std::string next = navigator.remove_current();
         if (!next.empty()) {
+            if (navigator.count() <= 1) set_slideshow_active(false);
             open_image_file(next, false);
         } else {
+            set_slideshow_active(false);
             current_path.clear();
             canvas->set_image(nullptr);
             set_anim_active(false);
@@ -594,6 +743,7 @@ int main(int argc, char** argv) {
     auto set_settings_page = [&](bool open) {
         if (snap.in_settings == open) return;
         if (open) {
+            set_slideshow_active(false);
             close_info_dialog();
         }
         if (open && win->is_fullscreen()) {
@@ -660,6 +810,42 @@ int main(int argc, char** argv) {
     });
     fm.register_shortcut({ktui::LogicalKey::arrow_right}, [&]() {
         if (navigator.has_next()) { open_image_file(navigator.step(1), false); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::home}, [&]() {
+        if (!snap.in_settings && navigator.count() > 1 && navigator.current_index() != 0) {
+            open_image_file(navigator.jump_first(), false);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::end}, [&]() {
+        if (!snap.in_settings && navigator.count() > 1 &&
+            navigator.current_index() != static_cast<int>(navigator.count()) - 1) {
+            open_image_file(navigator.jump_last(), false);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::f5}, [&]() {
+        if (!snap.in_settings && navigator.count() > 1) {
+            actions.on_toggle_slideshow();
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::space}, [&]() {
+        if (!snap.in_settings && (snap.slideshow_active || navigator.count() > 1)) {
+            actions.on_toggle_slideshow();
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('s'), true}, [&]() {
+        if (!snap.in_settings && snap.can_rotate) {
+            actions.on_save_as();
+            return true;
+        }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKey::page_up}, [&]() {
@@ -735,6 +921,10 @@ int main(int argc, char** argv) {
         return false;
     });
     fm.register_shortcut({ktui::LogicalKey::escape}, [&]() {
+        if (snap.slideshow_active) {
+            set_slideshow_active(false);
+            return true;
+        }
         if (info_dialog_overlay_id != 0) {
             close_info_dialog();
             return true;
@@ -802,6 +992,34 @@ int main(int argc, char** argv) {
         }
     });
 
+    std::thread slideshow_thread([&]() {
+        for (;;) {
+            uint64_t seq = 0;
+            int wait_ms = 3000;
+            {
+                std::unique_lock<std::mutex> lk(slideshow_mtx);
+                slideshow_cv.wait(lk, [&]() { return slideshow_stop || slideshow_active; });
+                if (slideshow_stop) break;
+                seq = slideshow_reset_seq;
+                wait_ms = slideshow_interval_ms();
+                const bool interrupted = slideshow_cv.wait_for(
+                    lk,
+                    std::chrono::milliseconds(wait_ms),
+                    [&]() { return slideshow_stop || !slideshow_active || slideshow_reset_seq != seq; });
+                if (slideshow_stop) break;
+                if (interrupted || !slideshow_active) continue;
+            }
+            ktui::Application::post_task_if_alive([&]() {
+                if (!snap.slideshow_active || snap.in_settings) return;
+                if (navigator.has_next()) {
+                    open_image_file(navigator.step(1), false);
+                } else {
+                    set_slideshow_active(false);
+                }
+            });
+        }
+    });
+
     const std::string startup_file = get_startup_file_arg(argc, argv);
     if (!startup_file.empty()) {
         open_image_file(startup_file, true);
@@ -810,6 +1028,13 @@ int main(int argc, char** argv) {
     win->show();
     const int rc = app.run();
     kphoto::save_settings_config(settings_state);
+
+    {
+        std::lock_guard<std::mutex> lk(slideshow_mtx);
+        slideshow_stop = true;
+    }
+    slideshow_cv.notify_all();
+    if (slideshow_thread.joinable()) slideshow_thread.join();
 
     {
         std::lock_guard<std::mutex> lk(anim_mtx);

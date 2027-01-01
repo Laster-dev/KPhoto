@@ -54,6 +54,7 @@ struct SettingsState {
     // Viewer & Behavior
     ktui::State<int> transparent_bg_idx{0}; // 0=Checkerboard, 1=SolidDark, 2=SolidLight, 3=Transparent
     ktui::State<int> wheel_behavior_idx{0}; // 0=Zoom, 1=Navigate
+    ktui::State<int> slideshow_interval_idx{1}; // 0=2s, 1=3s, 2=5s, 3=10s
     ktui::State<bool> upscale_small_images{false};
     ktui::State<bool> loop_navigation{true};
     ktui::State<bool> always_on_top{false};

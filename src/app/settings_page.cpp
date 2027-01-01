@@ -298,6 +298,19 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                 if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
             }));
 
+        cards.push_back(make_combo_card(
+            "幻灯片播放间隔", "按 F5 启动幻灯片播放时，自动切换到下一张图片的间隔时间",
+            {
+                ktui::ComboBoxItem("2 秒"),
+                ktui::ComboBoxItem("3 秒"),
+                ktui::ComboBoxItem("5 秒"),
+                ktui::ComboBoxItem("10 秒")
+            },
+            state.slideshow_interval_idx,
+            [&state](int) {
+                if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
+            }));
+
         cards.push_back(make_toggle_card(
             "小图适应窗口放大", "在窗口模式下使用「适应窗口」时，允许将小于视口的位图放大铺满",
             state.upscale_small_images,

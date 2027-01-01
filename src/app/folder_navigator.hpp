@@ -107,6 +107,31 @@ public:
     [[nodiscard]] size_t count() const noexcept { return m_files.size(); }
     [[nodiscard]] int current_index() const noexcept { return m_index; }
 
+    [[nodiscard]] std::string peek(int delta) const {
+        if (m_files.size() <= 1 || m_index < 0) return {};
+        const int n = static_cast<int>(m_files.size());
+        int target = m_index + delta;
+        if (m_loop) {
+            target = ((target % n) + n) % n;
+        } else if (target < 0 || target >= n) {
+            return {};
+        }
+        if (target == m_index) return {};
+        return m_files[static_cast<size_t>(target)];
+    }
+
+    std::string jump_first() {
+        if (m_files.empty()) return {};
+        m_index = 0;
+        return m_files.front();
+    }
+
+    std::string jump_last() {
+        if (m_files.empty()) return {};
+        m_index = static_cast<int>(m_files.size()) - 1;
+        return m_files.back();
+    }
+
     std::string step(int delta) {
         if (m_files.empty()) return {};
         const int n = static_cast<int>(m_files.size());

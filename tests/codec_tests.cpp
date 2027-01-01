@@ -1,4 +1,5 @@
 #include "codec/codec_registry.hpp"
+#include "codec/image_encoder.hpp"
 #include "codec/icc_profile.hpp"
 
 #include <array>
@@ -639,6 +640,59 @@ void test_flip_image() {
     std::printf("[PASS] Image horizontal & vertical flip\n");
 }
 
+void test_image_encoder_roundtrip(const kphoto::CodecRegistry& codecs) {
+    // 3x2 RGBA8 with semi-transparent pixel
+    std::vector<uint8_t> rgba_px = {
+        255, 10, 20, 255,   30, 200, 40, 128,   50, 60, 240, 255,
+        10, 20, 30, 255,    240, 220, 10, 64,   128, 128, 128, 255,
+    };
+    auto rgba_src = ktui::ImageBuffer::from_rgba8(3, 2, std::move(rgba_px));
+    std::vector<uint8_t> png_bytes;
+    CHECK(kphoto::encode_png_to_memory(*rgba_src, png_bytes) && png_bytes.size() > 32,
+          "PNG RGBA encoding succeeded");
+    auto png_dec = codecs.decode_memory(png_bytes, "encoded.png");
+    CHECK(png_dec.ok() && png_dec.buffer && png_dec.buffer->width == 3 && png_dec.buffer->height == 2,
+          "PNG RGBA round-trip decoded 3x2");
+    if (png_dec.ok() && png_dec.buffer) {
+        CHECK(png_dec.buffer->pixels[0] == 255 && png_dec.buffer->pixels[1] == 10 &&
+              png_dec.buffer->pixels[2] == 20 && png_dec.buffer->pixels[3] == 255,
+              "PNG RGBA pixel(0,0) exact match");
+        CHECK(png_dec.buffer->pixels[4] == 30 && png_dec.buffer->pixels[5] == 200 &&
+              png_dec.buffer->pixels[6] == 40 && png_dec.buffer->pixels[7] == 128,
+              "PNG RGBA pixel(1,0) alpha preserved");
+    }
+
+    // 2x2 opaque RGBA8 -> compact 24-bit RGB PNG + 32-bit BMP
+    std::vector<uint8_t> rgb_px = {
+        200, 100, 50, 255,   10, 20, 30, 255,
+        40, 50, 60, 255,     250, 240, 230, 255,
+    };
+    auto rgb_src = ktui::ImageBuffer::from_rgba8(2, 2, std::move(rgb_px));
+    std::vector<uint8_t> png_rgb_bytes;
+    CHECK(kphoto::encode_png_to_memory(*rgb_src, png_rgb_bytes), "PNG RGB (opaque) encoding succeeded");
+    auto png_rgb_dec = codecs.decode_memory(png_rgb_bytes, "opaque.png");
+    CHECK(png_rgb_dec.ok() && png_rgb_dec.buffer &&
+          png_rgb_dec.buffer->pixels[0] == 200 && png_rgb_dec.buffer->pixels[1] == 100 &&
+          png_rgb_dec.buffer->pixels[2] == 50,
+          "PNG RGB round-trip pixel exact match");
+
+    std::vector<uint8_t> bmp_bytes;
+    CHECK(kphoto::encode_bmp_to_memory(*rgb_src, bmp_bytes) && bmp_bytes.size() == 54 + 16,
+          "BMP 32-bit encoding succeeded");
+    auto bmp_dec = codecs.decode_memory(bmp_bytes, "encoded.bmp");
+    CHECK(bmp_dec.ok() && bmp_dec.buffer && bmp_dec.buffer->width == 2 && bmp_dec.buffer->height == 2,
+          "BMP round-trip decoded 2x2");
+    if (bmp_dec.ok() && bmp_dec.buffer) {
+        CHECK(bmp_dec.buffer->pixels[0] == 200 && bmp_dec.buffer->pixels[1] == 100 &&
+              bmp_dec.buffer->pixels[2] == 50,
+              "BMP top-left pixel exact match");
+        CHECK(bmp_dec.buffer->pixels[12] == 250 && bmp_dec.buffer->pixels[13] == 240 &&
+              bmp_dec.buffer->pixels[14] == 230,
+              "BMP bottom-right pixel exact match");
+    }
+    std::printf("[PASS] PNG (RGBA + opaque RGB) & BMP 32-bit encoder round-trip\n");
+}
+
 #if defined(KPHOTO_HAS_HEIF_AVIF)
 void test_heif_avif_support() {
     CHECK(heif_have_decoder_for_format(heif_compression_HEVC) != 0, "libheif has HEVC (libde265) decoder");
@@ -665,6 +719,7 @@ int main() {
     test_icc_color_management(codecs);
     test_tga_pnm_hdr_psd_dds(codecs);
     test_flip_image();
+    test_image_encoder_roundtrip(codecs);
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();
 #endif

@@ -26,6 +26,8 @@ struct ChromeActions {
     std::function<void()> on_flip_vertical;
     std::function<void(bool)> on_toggle_info;
     std::function<void(bool)> on_toggle_fullscreen;
+    std::function<void()> on_toggle_slideshow;
+    std::function<void()> on_save_as;
     std::function<void()> on_copy_image;
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
@@ -46,6 +48,7 @@ struct ChromeSnapshot {
     bool is_multipage{false};
     bool info_open{false};
     bool is_fullscreen{false};
+    bool slideshow_active{false};
     bool in_settings{false};
     bool is_dark{true};
     bool always_on_top{false};

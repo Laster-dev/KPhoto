@@ -288,6 +288,7 @@ void reset_default_settings(SettingsState& state) {
     state.pointer_reveal_enabled.set(true);
     state.transparent_bg_idx.set(0);
     state.wheel_behavior_idx.set(0);
+    state.slideshow_interval_idx.set(1);
     state.upscale_small_images.set(false);
     state.loop_navigation.set(true);
     state.always_on_top.set(false);
@@ -328,6 +329,7 @@ void load_settings_config(SettingsState& state) {
         else if (key == "pointer_reveal_enabled") state.pointer_reveal_enabled.set(parse_int(val, 1) != 0);
         else if (key == "transparent_bg_idx") state.transparent_bg_idx.set(std::clamp(parse_int(val, 0), 0, 3));
         else if (key == "wheel_behavior_idx") state.wheel_behavior_idx.set(std::clamp(parse_int(val, 0), 0, 1));
+        else if (key == "slideshow_interval_idx") state.slideshow_interval_idx.set(std::clamp(parse_int(val, 1), 0, 3));
         else if (key == "upscale_small_images") state.upscale_small_images.set(parse_int(val, 0) != 0);
         else if (key == "loop_navigation") state.loop_navigation.set(parse_int(val, 1) != 0);
         else if (key == "always_on_top") state.always_on_top.set(parse_int(val, 0) != 0);
@@ -365,6 +367,7 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "pointer_reveal_enabled=%d\n", state.pointer_reveal_enabled.get() ? 1 : 0);
     std::fprintf(fp, "transparent_bg_idx=%d\n", std::clamp(state.transparent_bg_idx.get(), 0, 3));
     std::fprintf(fp, "wheel_behavior_idx=%d\n", std::clamp(state.wheel_behavior_idx.get(), 0, 1));
+    std::fprintf(fp, "slideshow_interval_idx=%d\n", std::clamp(state.slideshow_interval_idx.get(), 0, 3));
     std::fprintf(fp, "upscale_small_images=%d\n", state.upscale_small_images.get() ? 1 : 0);
     std::fprintf(fp, "loop_navigation=%d\n", state.loop_navigation.get() ? 1 : 0);
     std::fprintf(fp, "always_on_top=%d\n", state.always_on_top.get() ? 1 : 0);

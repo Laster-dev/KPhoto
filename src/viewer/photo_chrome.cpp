@@ -206,12 +206,15 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
 
     // Subtle index counter to the left of window caption buttons when browsing a folder
     if (!m_snap.in_settings && !m_snap.index_text.empty()) {
-        const ktui::Vec2 is = ktui::TextMeasure::measure(m_snap.index_text, 12.0f);
+        const std::string badge = m_snap.slideshow_active
+            ? (std::string("▶ ") + m_snap.index_text)
+            : m_snap.index_text;
+        const ktui::Vec2 is = ktui::TextMeasure::measure(badge, 12.0f);
         if (right_start - is.x - 14.0f > left_end + 160.0f) {
-            ctx.draw_text(m_snap.index_text,
+            ctx.draw_text(badge,
                           ktui::PointF{std::round(right_start - is.x - 14.0f),
                                        std::round((sz.y - is.y) * 0.5f)},
-                          12.0f, fg_muted);
+                          12.0f, m_snap.slideshow_active ? fg_norm : fg_muted);
         }
     }
 }
@@ -232,6 +235,15 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
     const bool no_img = !m_snap.has_image;
     const bool no_rot = !m_snap.can_rotate;
     std::vector<ktui::MenuFlyoutItem> items;
+    items.push_back(ktui::MenuFlyoutItem(m_snap.slideshow_active ? "停止幻灯片" : "幻灯片播放")
+        .shortcut("F5")
+        .disabled(!m_snap.can_navigate)
+        .on_click([cb = m_actions.on_toggle_slideshow]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("另存为...")
+        .shortcut("Ctrl+S")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_save_as]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem::separator());
     items.push_back(ktui::MenuFlyoutItem("水平翻转")
         .shortcut("H")
         .disabled(no_rot)

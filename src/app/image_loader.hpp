@@ -23,6 +23,7 @@ class AsyncImageLoader {
 public:
     struct Callbacks {
         std::function<void(uint64_t gen, const std::string& path, std::shared_ptr<DecodedImage> img)> on_decoded;
+        std::function<void(uint64_t gen, const std::string& path, std::shared_ptr<DecodedImage> full_img)> on_animation_ready;
         std::function<void(uint64_t gen, std::shared_ptr<FolderNavigator> scanned)> on_folder_scanned;
     };
 

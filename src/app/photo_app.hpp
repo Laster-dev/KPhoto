@@ -54,6 +54,7 @@ private:
     void set_settings_page(bool open);
 
     void on_image_decoded(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> decoded);
+    void on_animation_ready(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> full_decoded);
     void on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned);
 
     void set_anim_active(bool active);
@@ -78,6 +79,7 @@ private:
     ktui::State<bool> m_show_top_bar{true};
     ktui::State<bool> m_show_bottom_bar{true};
     ktui::State<bool> m_show_viewer{true};
+    ktui::State<bool> m_is_loading{false};
     ktui::State<bool> m_in_settings_state{false};
     ktui::State<bool> m_filmstrip_revealed{false};
     ktui::State<bool> m_filmstrip_handle_visible{false};

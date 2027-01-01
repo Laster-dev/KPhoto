@@ -133,8 +133,9 @@ void PhotoApp::open_image_file(const std::string& path, bool rescan_folder) {
     }
     const std::string fname = extract_file_name(path);
     m_snap.file_name = fname.empty() ? "KPhoto" : fname;
+    m_is_loading.set(true);
     if (!m_canvas->image()) {
-        m_canvas->set_loading(true, m_snap.file_name);
+        m_canvas->set_loading(true);
     }
     sync_chrome();
     m_loader->request_load(
@@ -151,6 +152,7 @@ void PhotoApp::on_image_decoded(uint64_t gen,
                                 const std::string& loaded_path,
                                 std::shared_ptr<DecodedImage> decoded) {
     if (!m_loader || gen != m_loader->current_generation()) return;
+    m_is_loading.set(false);
     m_current_path = loaded_path;
     m_canvas->set_image(decoded);
 
@@ -203,6 +205,19 @@ void PhotoApp::on_image_decoded(uint64_t gen,
     update_filmstrip_visibility();
     set_anim_active((ok && decoded->is_animated()) || m_hide_timer_active);
     update_zoom_readout(m_canvas->current_zoom_percent());
+}
+
+void PhotoApp::on_animation_ready(uint64_t gen,
+                                  const std::string& loaded_path,
+                                  std::shared_ptr<DecodedImage> full_decoded) {
+    if (!m_loader || gen != m_loader->current_generation() || loaded_path != m_current_path) return;
+    if (!full_decoded || !full_decoded->ok() || !full_decoded->is_animated()) return;
+    m_canvas->upgrade_image_buffer(full_decoded);
+    m_snap.is_animated = true;
+    m_snap.anim_paused = m_canvas->is_anim_paused();
+    update_anim_readout();
+    set_anim_active(m_canvas->needs_animation_tick() || m_hide_timer_active);
+    sync_chrome();
 }
 
 void PhotoApp::on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
@@ -271,6 +286,7 @@ void PhotoApp::paste_clipboard_image() {
     if (!decoded || !decoded->ok()) return;
 
     set_slideshow_active(false);
+    m_is_loading.set(false);
     if (m_loader) m_loader->clear_preload_cache();
     m_navigator = FolderNavigator{};
     m_navigator.set_loop_navigation(m_settings.loop_navigation.get());
@@ -668,6 +684,7 @@ void PhotoApp::set_settings_page(bool open) {
     if (m_snap.in_settings == open) return;
     if (open) {
         set_slideshow_active(false);
+        m_is_loading.set(false);
         close_info_dialog();
     }
     if (open && m_win && m_win->is_fullscreen()) {
@@ -1078,6 +1095,15 @@ void PhotoApp::build_window_content() {
         std::move(viewer_host_w)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_viewer);
 
+    ktui::WidgetPtr loading_overlay = ktui::Align {
+        ktui::Visibility {
+            ktui::ProgressRing()
+                .indeterminate(true)
+                .size(36.0f)
+                .show_track(true)
+        }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_is_loading)
+    }.alignment(ktui::Alignment::center());
+
     ktui::WidgetPtr settings_page = ktui::Visibility {
         build_settings_page(m_settings)
     }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_in_settings_state);
@@ -1088,6 +1114,7 @@ void PhotoApp::build_window_content() {
             ktui::Expanded {
                 ktui::ZStack {
                     std::move(viewer_page),
+                    std::move(loading_overlay),
                     std::move(settings_page)
                 }
                 .fit(ktui::StackFit::Expand)
@@ -1242,6 +1269,9 @@ int PhotoApp::run(int argc, char** argv) {
     AsyncImageLoader::Callbacks loader_cb;
     loader_cb.on_decoded = [this](uint64_t gen, const std::string& p, std::shared_ptr<DecodedImage> img) {
         on_image_decoded(gen, p, std::move(img));
+    };
+    loader_cb.on_animation_ready = [this](uint64_t gen, const std::string& p, std::shared_ptr<DecodedImage> img) {
+        on_animation_ready(gen, p, std::move(img));
     };
     loader_cb.on_folder_scanned = [this](uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
         on_folder_scanned(gen, std::move(scanned));

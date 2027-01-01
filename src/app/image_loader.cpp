@@ -106,19 +106,86 @@ void AsyncImageLoader::worker_loop() {
         if (!m_codecs || req.generation != m_active_gen.load(std::memory_order_acquire)) continue;
 
         // Phase 1: Decode image (or consume preloaded cache hit) and deliver immediately
+        const uint64_t gen = req.generation;
+        const std::string loaded_path = req.path;
+        std::vector<uint8_t> deferred_gif_bytes;
+        std::string deferred_gif_name;
+
         auto decoded = take_preloaded(req.path);
         if (!decoded) {
-            decoded = std::make_shared<DecodedImage>(m_codecs->decode_file(req.path));
+            std::vector<uint8_t> raw_bytes;
+            const size_t slash = req.path.find_last_of("\\/");
+            const std::string fname = (slash == std::string::npos) ? req.path : req.path.substr(slash + 1);
+            const size_t dot = fname.find_last_of('.');
+            std::string ext;
+            if (dot != std::string::npos) {
+                ext = fname.substr(dot + 1);
+                for (char& c : ext) {
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                }
+            }
+
+            if (read_file_bytes(req.path, raw_bytes)) {
+                const ImageFormat fmt = detect_image_format(raw_bytes, ext);
+                DecodeOptions opt{};
+                opt.cancel_token = &m_active_gen;
+                opt.cancel_expected = gen;
+                if (fmt == ImageFormat::Gif) {
+                    // Instant Frame-0 preview (< 2ms), then decode remaining frames in background
+                    opt.first_frame_only = true;
+                    auto first = std::make_shared<DecodedImage>(m_codecs->decode_memory(raw_bytes, fname, opt));
+                    first->file_path = req.path;
+                    first->file_name = fname;
+                    first->file_size_bytes = raw_bytes.size();
+                    decoded = std::move(first);
+                    deferred_gif_bytes = std::move(raw_bytes);
+                    deferred_gif_name = fname;
+                } else {
+                    auto img = std::make_shared<DecodedImage>(m_codecs->decode_memory(raw_bytes, fname, opt));
+                    img->file_path = req.path;
+                    img->file_name = fname;
+                    img->file_size_bytes = raw_bytes.size();
+                    decoded = std::move(img);
+                }
+            } else {
+                decoded = std::make_shared<DecodedImage>();
+                decoded->file_path = req.path;
+                decoded->file_name = fname;
+                decoded->error_message = "无法读取文件（路径不存在、无权限或超过 256 MB 上限）";
+            }
         }
         if (req.generation != m_active_gen.load(std::memory_order_acquire)) continue;
 
-        const uint64_t gen = req.generation;
-        const std::string loaded_path = req.path;
         if (m_callbacks.on_decoded) {
             auto cb = m_callbacks.on_decoded;
             ktui::Application::post_task_if_alive([cb, gen, loaded_path, decoded]() {
                 cb(gen, loaded_path, decoded);
             });
+        }
+
+        // Phase 1b: For GIFs, decode all animation frames in background and seamlessly upgrade
+        if (!deferred_gif_bytes.empty() && decoded && decoded->ok() &&
+            req.generation == m_active_gen.load(std::memory_order_acquire)) {
+            DecodeOptions full_opt{};
+            full_opt.first_frame_only = false;
+            full_opt.cancel_token = &m_active_gen;
+            full_opt.cancel_expected = gen;
+            auto full = std::make_shared<DecodedImage>(
+                m_codecs->decode_memory(deferred_gif_bytes, deferred_gif_name, full_opt));
+            full->file_path = loaded_path;
+            full->file_name = deferred_gif_name;
+            full->file_size_bytes = deferred_gif_bytes.size();
+            deferred_gif_bytes.clear();
+            deferred_gif_bytes.shrink_to_fit();
+
+            if (full->ok() && full->is_animated() &&
+                req.generation == m_active_gen.load(std::memory_order_acquire) &&
+                m_callbacks.on_animation_ready) {
+                auto cb = m_callbacks.on_animation_ready;
+                ktui::Application::post_task_if_alive([cb, gen, loaded_path, full]() {
+                    cb(gen, loaded_path, full);
+                });
+            }
         }
 
         // Phase 2: Scan sibling folder in background after image is already visible
@@ -150,7 +217,10 @@ void AsyncImageLoader::worker_loop() {
                 if (m_stop || m_has_pending) break;
             }
             if (has_preloaded(nb)) continue;
-            auto pre = std::make_shared<DecodedImage>(m_codecs->decode_file(nb));
+            DecodeOptions pre_opt{};
+            pre_opt.cancel_token = &m_active_gen;
+            pre_opt.cancel_expected = gen;
+            auto pre = std::make_shared<DecodedImage>(m_codecs->decode_file(nb, pre_opt));
             if (pre && pre->ok()) {
                 put_preloaded(nb, std::move(pre));
             }

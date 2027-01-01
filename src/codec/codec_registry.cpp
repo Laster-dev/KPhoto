@@ -2,6 +2,7 @@
 #include "apng_codec.hpp"
 #include "classic_codecs.hpp"
 #include "exif_parser.hpp"
+#include "gif_codec.hpp"
 #include "heif_avif_codec.hpp"
 #include "icc_profile.hpp"
 #include "jpeg_turbo_codec.hpp"
@@ -116,7 +117,7 @@ public:
         return fmt == ImageFormat::WebP;
     }
 
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions& opt, DecodedImage& out) const override {
         WebPBitstreamFeatures feat{};
         if (WebPGetFeatures(bytes.data(), bytes.size(), &feat) != VP8_STATUS_OK) {
             out.error_message = "无效的 WebP 文件头";
@@ -125,7 +126,7 @@ public:
         out.original_width = static_cast<uint32_t>(feat.width);
         out.original_height = static_cast<uint32_t>(feat.height);
 
-        if (feat.has_animation) {
+        if (feat.has_animation && !opt.first_frame_only) {
             WebPData wp_data{bytes.data(), bytes.size()};
             WebPAnimDecoderOptions dec_opts{};
             WebPAnimDecoderOptionsInit(&dec_opts);
@@ -199,7 +200,7 @@ public:
         return fmt == ImageFormat::Qoi;
     }
 
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions& opt, DecodedImage& out) const override {
         if (bytes.size() < 22 || std::memcmp(bytes.data(), "qoif", 4) != 0) {
             out.error_message = "无效的 QOI 文件头";
             return false;
@@ -395,7 +396,7 @@ public:
         return fmt == ImageFormat::Svg;
     }
 
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions& opt, DecodedImage& out) const override {
         std::string xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (xml.find("<svg") == std::string::npos && xml.find("<SVG") == std::string::npos) {
             out.error_message = "未找到有效的 SVG 根节点";
@@ -759,6 +760,7 @@ CodecRegistry::CodecRegistry() {
 #if defined(KPHOTO_HAS_WEBP)
     register_codec(std::make_unique<WebpCodec>());
 #endif
+    register_codec(create_gif_codec());
     register_codec(create_apng_codec());
     register_codec(create_tiff_codec());
     register_codec(create_heif_avif_codec());

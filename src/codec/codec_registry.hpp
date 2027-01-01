@@ -2,6 +2,7 @@
 
 #include "decoded_image.hpp"
 
+#include <atomic>
 #include <memory>
 #include <span>
 #include <string>
@@ -14,6 +15,9 @@ struct DecodeOptions {
     uint32_t max_dimension{4096};  // Safety cap for huge bitmaps
     bool apply_exif_rotation{true};
     bool apply_icc_profile{true};  // Convert embedded ICC (Display P3 / AdobeRGB / etc.) to sRGB via skcms
+    bool first_frame_only{false};  // Decode only frame 0 / page 0 (for instant previews & thumbnails)
+    const std::atomic<uint64_t>* cancel_token{nullptr}; // Optional cooperative cancellation token
+    uint64_t cancel_expected{0};
 };
 
 // Cross-platform codec interface (zero OS dependencies; ready for future dynamic plugins)

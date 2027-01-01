@@ -780,6 +780,98 @@ void test_tga_cur_disambiguation_and_fax4(const kphoto::CodecRegistry& codecs) {
     std::printf("[PASS] TGA/CUR disambiguation, InstallShield .hdr check & CCITT Fax4 TIFF\n");
 }
 
+void test_fast_gif_codec(const kphoto::CodecRegistry& codecs) {
+    // Minimal valid 2-frame 2x2 GIF89a (frame 0: red, frame 1: green with index 0 transparent)
+    const uint8_t gif[] = {
+        'G','I','F','8','9','a',
+        2, 0, 2, 0,             // 2x2
+        0x80, 0, 0,             // GCT 2 colors (color 0 = red, color 1 = green)
+        255, 0, 0,              // color 0: red
+        0, 255, 0,              // color 1: green
+        // GCE frame 0: delay 50ms (5 cs), no transparency
+        0x21, 0xF9, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+        // Image descriptor frame 0 (0,0,2x2)
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0x00,
+        0x02,                   // LZW min code size = 2 (clear=4, eoi=5)
+        0x02, 0x44, 0x01, 0x00, // 4 pixels of index 0 (4, 0, 0, 0, 0, 5 packed in 3-bit codes -> 0x44, 0x01? let's encode cleanly!)
+    };
+    (void)gif;
+    // Build exact 3-bit LZW stream: clear(4), idx0, idx0, idx0, idx0, eoi(5)
+    auto pack_lzw2 = [](std::initializer_list<int> codes) {
+        std::vector<uint8_t> out;
+        uint32_t bits = 0;
+        int nbits = 0;
+        for (int c : codes) {
+            bits |= (static_cast<uint32_t>(c) << nbits);
+            nbits += 3;
+            while (nbits >= 8) {
+                out.push_back(static_cast<uint8_t>(bits & 0xFFu));
+                bits >>= 8;
+                nbits -= 8;
+            }
+        }
+        if (nbits > 0) out.push_back(static_cast<uint8_t>(bits & 0xFFu));
+        return out;
+    };
+
+    std::vector<uint8_t> data = {
+        'G','I','F','8','9','a',
+        2, 0, 2, 0,
+        0x80, 0, 0,
+        255, 0, 0,   // idx 0: red
+        0, 255, 0,   // idx 1: green
+        // Frame 0 GCE: delay=50ms
+        0x21, 0xF9, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0x00,
+        0x02
+    };
+    auto f0_lzw = pack_lzw2({4, 0, 0, 0, 0, 5});
+    data.push_back(static_cast<uint8_t>(f0_lzw.size()));
+    data.insert(data.end(), f0_lzw.begin(), f0_lzw.end());
+    data.push_back(0x00);
+
+    // Frame 1 GCE: delay=80ms, transparent index=0
+    const uint8_t f1_hdr[] = {
+        0x21, 0xF9, 0x04, 0x01, 0x08, 0x00, 0x00, 0x00,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0x00,
+        0x02
+    };
+    data.insert(data.end(), std::begin(f1_hdr), std::end(f1_hdr));
+    auto f1_lzw = pack_lzw2({4, 0, 1, 1, 0, 5});
+    data.push_back(static_cast<uint8_t>(f1_lzw.size()));
+    data.insert(data.end(), f1_lzw.begin(), f1_lzw.end());
+    data.push_back(0x00);
+    data.push_back(0x3B);
+
+    // 1. First-frame-only fast path
+    kphoto::DecodeOptions fast_opt{};
+    fast_opt.first_frame_only = true;
+    auto fast = codecs.decode_memory(data, "anim.gif", fast_opt);
+    CHECK(fast.ok() && fast.codec_name == "KPhoto-GIF" && !fast.is_animated(),
+          "GifCodec first_frame_only decoded static frame 0");
+    if (fast.ok()) {
+        CHECK(fast.buffer->pixels[0] == 255 && fast.buffer->pixels[1] == 0 && fast.buffer->pixels[2] == 0,
+              "GifCodec frame 0 pixel is red");
+    }
+
+    // 2. Full animated decode
+    auto full = codecs.decode_memory(data, "anim.gif");
+    CHECK(full.ok() && full.is_animated() && full.frame_count() == 2,
+          "GifCodec decoded 2 animated frames");
+    if (full.ok() && full.frame_count() == 2) {
+        const auto& fr1 = full.buffer->frames[1];
+        CHECK(full.buffer->frames[0].delay_ms == 50 && fr1.delay_ms == 80,
+              "GifCodec preserved per-frame delays");
+        // Pixel (0,0) had transparent index 0 -> keeps red from frame 0
+        CHECK(fr1.pixels[0] == 255 && fr1.pixels[1] == 0 && fr1.pixels[2] == 0,
+              "GifCodec frame 1 transparent pixel preserves previous canvas");
+        // Pixel (1,0) had index 1 -> updated to green
+        CHECK(fr1.pixels[4] == 0 && fr1.pixels[5] == 255 && fr1.pixels[6] == 0,
+              "GifCodec frame 1 opaque pixel updated to green");
+    }
+    std::printf("[PASS] KPhoto-GIF fast first-frame & multi-frame LZW compositing\n");
+}
+
 } // namespace
 
 int main() {
@@ -794,6 +886,7 @@ int main() {
     test_flip_image();
     test_crop_image();
     test_tga_cur_disambiguation_and_fax4(codecs);
+    test_fast_gif_codec(codecs);
     test_image_encoder_roundtrip(codecs);
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();

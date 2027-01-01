@@ -27,7 +27,8 @@ public:
     RenderPhotoCanvas();
 
     void set_image(std::shared_ptr<DecodedImage> img);
-    void set_loading(bool loading, std::string loading_name = {});
+    void upgrade_image_buffer(std::shared_ptr<DecodedImage> img);
+    void set_loading(bool loading);
     [[nodiscard]] const std::shared_ptr<DecodedImage>& image() const noexcept { return m_image; }
 
     void set_on_zoom_changed(std::function<void(float)> cb) { m_on_zoom_changed = std::move(cb); }
@@ -104,7 +105,6 @@ private:
 
     std::shared_ptr<DecodedImage> m_image;
     bool m_loading{false};
-    std::string m_loading_name;
     bool m_fullscreen_mode{false};
     bool m_edge_bottom_active{false};
     bool m_fit_mode{true};

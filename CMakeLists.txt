@@ -594,6 +594,7 @@ endif()
 # ==================== KPhoto Codec Library ====================
 add_library(kphoto_codecs STATIC
     src/codec/exif_parser.cpp
+    src/codec/gif_codec.cpp
     src/codec/icc_profile.cpp
     src/codec/apng_codec.cpp
     src/codec/jpeg_turbo_codec.cpp

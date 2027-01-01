@@ -43,7 +43,6 @@ RenderPhotoCanvas::RenderPhotoCanvas() {
 void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
     m_image = std::move(img);
     m_loading = false;
-    m_loading_name.clear();
     m_fit_mode = true;
     m_pan = {0.0f, 0.0f};
     m_anim_frame_idx = 0;
@@ -61,9 +60,20 @@ void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
     notify_zoom();
 }
 
-void RenderPhotoCanvas::set_loading(bool loading, std::string loading_name) {
+void RenderPhotoCanvas::upgrade_image_buffer(std::shared_ptr<DecodedImage> img) {
+    if (!img || !img->ok()) return;
+    m_image = std::move(img);
+    m_loading = false;
+    m_anim_frame_idx = 0;
+    m_anim_revision = 0;
+    m_anim_accum_ms = 0.0;
+    m_anim_last_tick = std::chrono::steady_clock::now();
+    mark_needs_paint();
+}
+
+void RenderPhotoCanvas::set_loading(bool loading) {
+    if (m_loading == loading) return;
     m_loading = loading;
-    m_loading_name = std::move(loading_name);
     mark_needs_paint();
 }
 
@@ -552,14 +562,7 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
 
     if (!m_image) {
         if (m_loading) {
-            const std::string title = "正在加载...";
-            const ktui::Vec2 ts = ktui::TextMeasure::measure(title, 18.0f, ktui::FontWeight::SemiBold);
-            const float cy = sz.y * 0.5f;
-            ctx.draw_text(title, ktui::PointF{(sz.x - ts.x) * 0.5f, cy - 18.0f}, 18.0f, theme.colors.text_primary, ktui::FontWeight::SemiBold);
-            if (!m_loading_name.empty()) {
-                const ktui::Vec2 ns = ktui::TextMeasure::measure(m_loading_name, 13.0f);
-                ctx.draw_text(m_loading_name, ktui::PointF{(sz.x - ns.x) * 0.5f, cy + 12.0f}, 13.0f, theme.colors.text_secondary);
-            }
+            // Native ktui::ProgressRing overlay renders the loading indicator (no custom text)
             ctx.pop_clip();
             return;
         }

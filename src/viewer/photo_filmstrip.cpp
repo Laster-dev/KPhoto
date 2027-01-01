@@ -193,7 +193,11 @@ void PhotoFilmstrip::worker_loop() {
 
         if (!m_codecs || job.second.empty()) continue;
 
-        DecodedImage dec = m_codecs->decode_file(job.second);
+        DecodeOptions thumb_opt{};
+        thumb_opt.max_dimension = 256;
+        thumb_opt.apply_icc_profile = false;
+        thumb_opt.first_frame_only = true;
+        DecodedImage dec = m_codecs->decode_file(job.second, thumb_opt);
         std::shared_ptr<ktui::ImageBuffer> thumb;
         if (dec.ok() && !dec.is_svg && dec.buffer && dec.buffer->valid()) {
             thumb = build_square_thumbnail(*dec.buffer, kThumbPx);

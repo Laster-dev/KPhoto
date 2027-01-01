@@ -381,6 +381,7 @@ public:
 
             total_bytes += page_bytes;
             pages.push_back(std::move(page_buf));
+            if (opt.first_frame_only) break;
         } while (pages.size() < kMaxPages && TIFFReadDirectory(tif));
 
         TIFFClose(tif);

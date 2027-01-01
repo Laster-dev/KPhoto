@@ -6,6 +6,7 @@
 #include "heif_avif_codec.hpp"
 #include "icc_profile.hpp"
 #include "jpeg_turbo_codec.hpp"
+#include "svg_codec.hpp"
 #include "texture_codecs.hpp"
 #include "tiff_codec.hpp"
 
@@ -456,86 +457,6 @@ public:
     }
 };
 
-// ==================== 4. SVG / SVGZ Codec (Infinite Vector Zoom via KerneTile SvgEngine) ====================
-bool inflate_gzip_to_string(std::span<const uint8_t> gz, std::string& out) {
-#if defined(KPHOTO_HAS_ZLIB)
-    z_stream zs{};
-    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) return false;
-    zs.next_in = const_cast<Bytef*>(gz.data());
-    zs.avail_in = static_cast<uInt>(gz.size());
-
-    out.clear();
-    constexpr size_t kMaxSvgBytes = 16ULL * 1024ULL * 1024ULL;
-    uint8_t chunk[16384];
-    int ret = Z_OK;
-    while (ret == Z_OK) {
-        zs.next_out = chunk;
-        zs.avail_out = sizeof(chunk);
-        ret = ::inflate(&zs, Z_NO_FLUSH);
-        const size_t have = sizeof(chunk) - zs.avail_out;
-        if (out.size() + have > kMaxSvgBytes) {
-            inflateEnd(&zs);
-            out.clear();
-            return false;
-        }
-        out.append(reinterpret_cast<const char*>(chunk), have);
-    }
-    inflateEnd(&zs);
-    return (ret == Z_STREAM_END) && !out.empty();
-#else
-    (void)gz;
-    (void)out;
-    return false;
-#endif
-}
-
-class SvgCodec final : public IImageCodec {
-public:
-    const char* name() const noexcept override { return "KerneTile-SVG"; }
-
-    bool supports(ImageFormat fmt, std::span<const uint8_t>) const noexcept override {
-        return fmt == ImageFormat::Svg;
-    }
-
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
-        std::string xml;
-        if (bytes.size() >= 2 && bytes[0] == 0x1Fu && bytes[1] == 0x8Bu) {
-            if (!inflate_gzip_to_string(bytes, xml)) {
-                out.error_message = "SVGZ (gzip) 解压失败";
-                return false;
-            }
-        } else {
-            xml.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        }
-        if (xml.find("<svg") == std::string::npos && xml.find("<SVG") == std::string::npos) {
-            out.error_message = "未找到有效的 SVG 根节点";
-            return false;
-        }
-        float vw = 512.0f, vh = 512.0f;
-        // Parse viewBox="minx miny w h" if present
-        size_t vb = xml.find("viewBox");
-        if (vb != std::string::npos) {
-            size_t q1 = xml.find_first_of("\"'", vb);
-            if (q1 != std::string::npos) {
-                size_t q2 = xml.find(xml[q1], q1 + 1);
-                if (q2 != std::string::npos) {
-                    std::string sub = xml.substr(q1 + 1, q2 - q1 - 1);
-                    float a = 0, b = 0, c = 0, d = 0;
-                    if (std::sscanf(sub.c_str(), "%f %f %f %f", &a, &b, &c, &d) == 4 && c > 0.0f && d > 0.0f) {
-                        vw = c;
-                        vh = d;
-                    }
-                }
-            }
-        }
-        out.is_svg = true;
-        out.svg_xml = std::move(xml);
-        out.original_width = static_cast<uint32_t>(std::max(1.0f, std::round(vw)));
-        out.original_height = static_cast<uint32_t>(std::max(1.0f, std::round(vh)));
-        return true;
-    }
-};
-
 // ==================== 5. RAW Fast Preview Codec (CR2/NEF/ARW/DNG/ORF/RW2) ====================
 class RawPreviewCodec final : public IImageCodec {
 public:
@@ -901,7 +822,7 @@ CodecRegistry::CodecRegistry() {
     register_codec(create_wbmp_codec());
     register_codec(std::make_unique<QoiCodec>());
     register_codec(std::make_unique<IcoCodec>());
-    register_codec(std::make_unique<SvgCodec>());
+    register_codec(create_svg_codec());
     register_codec(std::make_unique<RawPreviewCodec>());
     register_codec(std::make_unique<StbCodec>());
 }

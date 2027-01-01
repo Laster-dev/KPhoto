@@ -15,6 +15,7 @@ option(KPHOTO_ENABLE_LIBJPEG_TURBO "Build with bundled libjpeg-turbo (SIMD-accel
 option(KPHOTO_ENABLE_TIFF "Build with bundled libtiff (LZW/Deflate/JPEG & multi-page TIFF)" ON)
 option(KPHOTO_ENABLE_SKCMS "Build with bundled skcms (ICC color profile management)" ON)
 option(KPHOTO_ENABLE_HEIF_AVIF "Build with bundled libheif + libde265 + libaom (HEIC/HEIF & AVIF decoding)" ON)
+option(KPHOTO_ENABLE_PLUTOSVG "Build with bundled PlutoSVG + PlutoVG (full SVG/SVGZ rendering)" ON)
 option(KPHOTO_BUILD_TESTS "Build KPhoto codec unit tests" OFF)
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -286,6 +287,30 @@ if (KPHOTO_ENABLE_SKCMS)
     target_include_directories(skcms PUBLIC "${skcms_SOURCE_DIR}")
     target_compile_definitions(skcms PRIVATE SKCMS_DISABLE_HSW SKCMS_DISABLE_SKX)
     kphoto_configure_third_party_target(skcms)
+endif()
+
+# ==================== Bundled PlutoVG + PlutoSVG (Full SVG 1.1/2.0 Renderer) ====================
+if (KPHOTO_ENABLE_PLUTOSVG)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(PLUTOVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(PLUTOSVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(PLUTOSVG_ENABLE_FREETYPE OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        plutovg
+        URL https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(plutovg)
+    kphoto_configure_third_party_target(plutovg)
+
+    FetchContent_Declare(
+        plutosvg
+        URL https://github.com/sammycage/plutosvg/archive/refs/tags/v0.0.8.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(plutosvg)
+    kphoto_configure_third_party_target(plutosvg)
 endif()
 
 # ==================== Bundled libheif + libde265 + libaom (HEIC/HEIF & AVIF) ====================
@@ -601,6 +626,7 @@ add_library(kphoto_codecs STATIC
     src/codec/tiff_codec.cpp
     src/codec/heif_avif_codec.cpp
     src/codec/classic_codecs.cpp
+    src/codec/svg_codec.cpp
     src/codec/texture_codecs.cpp
     src/codec/image_encoder.cpp
     src/codec/codec_registry.cpp
@@ -616,6 +642,7 @@ target_compile_definitions(kphoto_codecs PUBLIC
     $<$<BOOL:${KPHOTO_ENABLE_TIFF}>:KPHOTO_HAS_TIFF=1>
     $<$<BOOL:${KPHOTO_ENABLE_SKCMS}>:KPHOTO_HAS_SKCMS=1>
     $<$<BOOL:${KPHOTO_ENABLE_HEIF_AVIF}>:KPHOTO_HAS_HEIF_AVIF=1>
+    $<$<BOOL:${KPHOTO_ENABLE_PLUTOSVG}>:KPHOTO_HAS_PLUTOSVG=1>
 )
 if (KPHOTO_ENABLE_WEBP)
     target_link_libraries(kphoto_codecs PRIVATE webpdecoder webpdemux)
@@ -635,6 +662,9 @@ if (KPHOTO_ENABLE_TIFF)
 endif()
 if (KPHOTO_ENABLE_SKCMS)
     target_link_libraries(kphoto_codecs PRIVATE skcms)
+endif()
+if (KPHOTO_ENABLE_PLUTOSVG)
+    target_link_libraries(kphoto_codecs PRIVATE plutosvg)
 endif()
 if (KPHOTO_ENABLE_HEIF_AVIF)
     target_link_libraries(kphoto_codecs PRIVATE heif)

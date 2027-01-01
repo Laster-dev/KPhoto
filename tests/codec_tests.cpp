@@ -891,7 +891,9 @@ void test_svgz_pcx_wbmp_and_advanced_textures(const kphoto::CodecRegistry& codec
     // 1. SVGZ (gzip-compressed SVG)
 #if defined(KPHOTO_HAS_ZLIB)
     {
-        const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 32\"><rect width=\"64\" height=\"32\" fill=\"#ff0000\"/></svg>";
+        const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 32\">"
+                                "<style>.r{fill:#ff0000;}</style>"
+                                "<rect class=\"r\" width=\"64\" height=\"32\"/></svg>";
         z_stream zs{};
         CHECK(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK,
               "zlib gzip deflateInit2 succeeded");
@@ -905,8 +907,18 @@ void test_svgz_pcx_wbmp_and_advanced_textures(const kphoto::CodecRegistry& codec
         deflateEnd(&zs);
 
         auto dec = codecs.decode_memory(svgz, "icon.svgz");
-        CHECK(dec.ok() && dec.is_svg && dec.original_width == 64 && dec.original_height == 32,
-              "SVGZ decompressed & parsed as 64x32 vector SVG");
+        CHECK(dec.ok() && dec.format == kphoto::ImageFormat::Svg &&
+              dec.original_width == dec.original_height * 2 && dec.original_width >= 64,
+              "SVGZ decompressed & rendered via PlutoSVG with CSS <style> and 2:1 aspect");
+#if defined(KPHOTO_HAS_PLUTOSVG)
+        if (dec.ok() && dec.buffer && dec.buffer->valid()) {
+            CHECK(dec.codec_name == "PlutoSVG", "PlutoSVG codec used for SVG/SVGZ");
+            // Verify CSS .r { fill: #ff0000; } was rendered as pure red
+            CHECK(dec.buffer->pixels[0] == 255 && dec.buffer->pixels[1] == 0 && dec.buffer->pixels[2] == 0 &&
+                  dec.buffer->pixels[3] == 255,
+                  "PlutoSVG rendered CSS <style> red rect accurately");
+        }
+#endif
     }
 #endif
 

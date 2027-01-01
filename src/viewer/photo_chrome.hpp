@@ -24,8 +24,7 @@ struct ChromeActions {
     std::function<void(bool)> on_toggle_fullscreen;
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
-    std::function<void()> on_toggle_theme;
-    std::function<void(bool)> on_toggle_always_on_top;
+    std::function<void()> on_open_settings;
 };
 
 struct ChromeSnapshot {

@@ -244,27 +244,10 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .disabled(no_img)
         .on_click([cb = m_actions.on_reveal_in_explorer]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem::separator());
-    items.push_back(ktui::MenuFlyoutItem("适应窗口")
-        .svg(icons::kPathZoomFit)
-        .shortcut("0")
-        .disabled(no_img)
-        .on_click([cb = m_actions.on_zoom_fit]() { if (cb) cb(); }));
-    items.push_back(ktui::MenuFlyoutItem("100% 实际大小")
-        .svg(icons::kPathActualSize)
-        .shortcut("1")
-        .disabled(no_img)
-        .on_click([cb = m_actions.on_zoom_set_percent]() { if (cb) cb(100.0f); }));
-    items.push_back(ktui::MenuFlyoutItem::separator());
-    items.push_back(ktui::MenuFlyoutItem(m_snap.is_dark ? "切换为浅色主题" : "切换为深色主题")
-        .svg(icons::kPathTheme)
-        .on_click([cb = m_actions.on_toggle_theme]() { if (cb) cb(); }));
-    items.push_back(ktui::MenuFlyoutItem("窗口置顶")
-        .svg(icons::kPathPin)
-        .is_checkable(true)
-        .checked(m_snap.always_on_top)
-        .on_click([cb = m_actions.on_toggle_always_on_top, cur = m_snap.always_on_top]() {
-            if (cb) cb(!cur);
-        }));
+    items.push_back(ktui::MenuFlyoutItem("设置")
+        .svg(icons::kPathSettings)
+        .shortcut("Ctrl+,")
+        .on_click([cb = m_actions.on_open_settings]() { if (cb) cb(); }));
 
     ktui::Vec2 g = global_offset();
     g.y += win->window_origin_y_for_node(this);

@@ -129,6 +129,9 @@ int main(int argc, char** argv) {
     ktui::State<bool> show_top_bar{true};
     ktui::State<bool> show_bottom_bar{true};
     ktui::State<bool> info_panel_open{false};
+    ktui::State<bool> is_dark_state{true};
+    ktui::State<bool> always_on_top_state{false};
+    ktui::State<int> backdrop_idx_state{0};
     ktui::State<std::string> info_body{"打开图片后，此处将显示格式、分辨率、文件大小及 EXIF 拍摄参数。"};
 
     auto canvas = std::make_shared<kphoto::RenderPhotoCanvas>();
@@ -259,16 +262,69 @@ int main(int argc, char** argv) {
     actions.on_reveal_in_explorer = [&]() {
         reveal_file_in_os(current_path);
     };
-    actions.on_toggle_theme = [&]() {
-        snap.is_dark = !snap.is_dark;
-        app.set_theme(snap.is_dark ? ktui::Theme::dark() : ktui::Theme::light());
-        sync_chrome();
+    auto open_settings_dialog = [&]() {
+        ktui::ContentDialogDesc dlg{};
+        dlg.title = "设置";
+        dlg.close_button_text = "完成";
+        dlg.width = 480.0f;
+        dlg.dismiss_on_outside_click = true;
+        dlg.content_widget = ktui::VStack {
+            ktui::SettingsCard("深色模式")
+                .description("在深色与浅色 Fluent 2 主题之间即时切换")
+                .child(
+                    ktui::ToggleSwitch()
+                        .checked(is_dark_state.get())
+                        .on_change([&](bool dark) {
+                            snap.is_dark = dark;
+                            app.set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
+                            sync_chrome();
+                        })
+                        .bind_two_way(is_dark_state)
+                ),
+            ktui::SettingsCard("窗口背景材质")
+                .description("切换 Windows 11 云母效果或纯色背景")
+                .child(
+                    ktui::ComboBox {
+                        ktui::ComboBoxItem("Mica 云母"),
+                        ktui::ComboBoxItem("MicaAlt 深层云母"),
+                        ktui::ComboBoxItem("纯色背景")
+                    }
+                    .selected_index(backdrop_idx_state.get())
+                    .width(156.0f)
+                    .on_change([&](int idx, const std::string&) {
+                        static constexpr ktui::WindowBackdrop kMap[] = {
+                            ktui::WindowBackdrop::Mica,
+                            ktui::WindowBackdrop::MicaAlt,
+                            ktui::WindowBackdrop::None
+                        };
+                        if (idx >= 0 && idx < 3) {
+                            win->set_backdrop(kMap[idx]);
+                            win->request_redraw();
+                        }
+                    })
+                    .bind_two_way(backdrop_idx_state)
+                ),
+            ktui::SettingsCard("窗口置顶")
+                .description("使 KPhoto 始终保持在其他窗口最前方")
+                .child(
+                    ktui::ToggleSwitch()
+                        .checked(always_on_top_state.get())
+                        .on_change([&](bool on) {
+                            snap.always_on_top = on;
+                            win->set_always_on_top(on);
+                            sync_chrome();
+                        })
+                        .bind_two_way(always_on_top_state)
+                ),
+            ktui::SettingsCard("关于 KPhoto")
+                .description("v" KPHOTO_APP_VERSION " · Pure-GDI 纯 CPU 绘制 · 内置 libwebp / QOI / ICO / SVG / RAW 预览")
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(8.0f);
+        ktui::ContentDialog::show(dlg);
     };
-    actions.on_toggle_always_on_top = [&](bool on) {
-        snap.always_on_top = on;
-        win->set_always_on_top(on);
-        sync_chrome();
-    };
+
+    actions.on_open_settings = open_settings_dialog;
 
     top_bar = std::make_shared<kphoto::RenderPhotoTopBar>(actions);
     bottom_bar = std::make_shared<kphoto::RenderPhotoBottomBar>(actions);
@@ -349,6 +405,10 @@ int main(int argc, char** argv) {
     fm.register_shortcut({ktui::LogicalKeyboardKey('e'), true, true}, [&]() {
         if (snap.has_image) { actions.on_reveal_in_explorer(); return true; }
         return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey(','), true}, [&]() {
+        open_settings_dialog();
+        return true;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('i')}, [&]() {
         actions.on_toggle_info(!snap.info_open);

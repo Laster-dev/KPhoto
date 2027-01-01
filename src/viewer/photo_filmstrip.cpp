@@ -10,8 +10,12 @@ namespace {
 
 constexpr float kThumbSize = 56.0f;
 constexpr float kThumbGap = 6.0f;
-constexpr float kMainPad = 12.0f;
+constexpr float kMainPad = 10.0f;
 constexpr float kCrossPad = 8.0f;
+constexpr float kFloatMargin = 10.0f;
+constexpr float kFloatEdgePad = 14.0f;
+constexpr float kTriggerZone = 42.0f;
+constexpr float kKeepZone = RenderPhotoFilmstrip::kStripThickness + kFloatMargin + 24.0f;
 constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
 constexpr size_t kMaxCachedThumbs = 96;
 
@@ -204,7 +208,7 @@ float RenderPhotoFilmstrip::max_scroll() const noexcept {
 float RenderPhotoFilmstrip::item_origin(int index) const noexcept {
     const float ce = content_extent();
     const float ve = viewport_extent();
-    const float base = (!is_vertical() && ce < ve) ? std::round((ve - ce) * 0.5f) : -m_scroll;
+    const float base = (ce < ve) ? std::round((ve - ce) * 0.5f) : -m_scroll;
     return base + kMainPad + static_cast<float>(index) * (kThumbSize + kThumbGap);
 }
 
@@ -358,31 +362,28 @@ void RenderPhotoFilmstrip::paint(ktui::PaintContext& ctx) {
     const ktui::Vec2 sz = size();
     if (sz.x <= 1.0f || sz.y <= 1.0f) return;
 
-    // Subtle frosted strip background + hairline separator
-    const ktui::Color strip_bg = theme.is_dark
-        ? ktui::Color{0.07f, 0.075f, 0.09f, 0.30f}
-        : ktui::Color{1.0f, 1.0f, 1.0f, 0.40f};
-    const ktui::Color sep_line = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.06f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
-    ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), strip_bg, 0.0f, 0.0f);
-    if (is_vertical()) {
-        ctx.draw_rect(ktui::Rect::from_xywh(sz.x - 1.0f, 0.0f, 1.0f, sz.y), sep_line, 0.0f, 0.0f);
-    } else {
-        ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, 1.0f), sep_line, 0.0f, 0.0f);
-    }
+    // Floating frosted glass pill surface + subtle rim border
+    const ktui::Rect panel = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+    const ktui::Color panel_bg = theme.is_dark
+        ? ktui::Color{0.10f, 0.105f, 0.125f, 0.86f}
+        : ktui::Color{0.97f, 0.975f, 0.99f, 0.88f};
+    const ktui::Color panel_border = theme.is_dark
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.14f}
+        : ktui::Color{0.0f, 0.0f, 0.0f, 0.12f};
+    ctx.draw_rect(panel, panel_bg, 12.0f, 0.0f);
+    ctx.draw_rect(panel, panel_border, 12.0f, 1.0f);
 
     if (m_files.empty()) return;
 
     const ktui::Color slot_bg = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.07f}
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
     const ktui::Color hover_border = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.42f}
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.45f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.35f};
     const ktui::Color accent = theme.colors.primary;
 
-    ctx.push_clip(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), 0.0f);
+    ctx.push_clip(ktui::Rect::from_xywh(4.0f, 4.0f, std::max(0.0f, sz.x - 8.0f), std::max(0.0f, sz.y - 8.0f)), 8.0f);
 
     const float ve = viewport_extent();
     const int n = static_cast<int>(m_files.size());
@@ -417,7 +418,7 @@ void RenderPhotoFilmstrip::paint(ktui::PaintContext& ctx) {
                 r.width() - inset * 2.0f, r.height() - inset * 2.0f);
             const ktui::Color tint = (selected || hovered)
                 ? ktui::Color{1.0f, 1.0f, 1.0f, 1.0f}
-                : ktui::Color{1.0f, 1.0f, 1.0f, 0.82f};
+                : ktui::Color{1.0f, 1.0f, 1.0f, 0.84f};
             ctx.draw_image(found->cache_key, ir,
                            found->buffer->width, found->buffer->height,
                            found->buffer->pixels.data(),
@@ -460,7 +461,8 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
             mark_needs_paint();
             return ktui::InputMessageResult::Handled;
         }
-        return ktui::InputMessageResult::Ignored;
+        // Swallow scroll events over the floating pill so the canvas behind doesn't zoom accidentally
+        return ktui::InputMessageResult::Handled;
     }
 
     if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
@@ -472,7 +474,7 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
         return ktui::InputMessageResult::Handled;
     }
 
-    if (ev.kind_tag == ktui::PointerEventKind::Move) {
+    if (ev.kind_tag == ktui::PointerEventKind::Hover || ev.kind_tag == ktui::PointerEventKind::Move) {
         if (m_dragging) {
             const float d = is_vertical()
                 ? (ev.local_position.y - m_drag_start.y)
@@ -516,7 +518,7 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
     return ktui::InputMessageResult::Ignored;
 }
 
-// ==================== RenderViewerSplit ====================
+// ==================== RenderViewerSplit (Full-Bleed Canvas + Floating Auto-Hide Filmstrip) ====================
 
 RenderViewerSplit::RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
                                      std::shared_ptr<RenderPhotoFilmstrip> filmstrip)
@@ -530,15 +532,82 @@ RenderViewerSplit::~RenderViewerSplit() {
     if (m_filmstrip && m_filmstrip->parent() == this) remove_child(m_filmstrip.get());
 }
 
-void RenderViewerSplit::set_filmstrip_layout(bool visible, FilmstripOrientation orient) {
-    if (m_show_filmstrip == visible && m_orientation == orient) return;
-    m_show_filmstrip = visible;
-    m_orientation = orient;
-    if (m_filmstrip) {
-        m_filmstrip->set_orientation(orient);
+void RenderViewerSplit::set_filmstrip_config(bool enabled, FilmstripPosition pos) {
+    const bool changed = (m_enabled != enabled || m_position != pos);
+    m_enabled = enabled;
+    m_position = pos;
+    if (!m_enabled) {
+        m_revealed = false;
     }
-    mark_needs_layout();
+    if (m_filmstrip) {
+        m_filmstrip->set_orientation(orientation_for_position(pos));
+    }
+    if (changed) {
+        layout_filmstrip();
+        mark_needs_paint();
+        if (ktui::Window* w = ktui::Window::for_node(this)) {
+            w->request_redraw();
+        }
+    }
+}
+
+void RenderViewerSplit::set_revealed(bool revealed) {
+    if (!m_enabled) revealed = false;
+    if (m_revealed == revealed) return;
+    m_revealed = revealed;
+    layout_filmstrip();
     mark_needs_paint();
+    if (ktui::Window* w = ktui::Window::for_node(this)) {
+        w->request_redraw();
+    }
+}
+
+bool RenderViewerSplit::pointer_in_edge_zone(ktui::PointF p, float zone) const noexcept {
+    const ktui::Vec2 sz = size();
+    if (sz.x <= 1.0f || sz.y <= 1.0f) return false;
+    switch (m_position) {
+        case FilmstripPosition::Bottom: return p.y >= sz.y - zone;
+        case FilmstripPosition::Top:    return p.y <= zone;
+        case FilmstripPosition::Left:   return p.x <= zone;
+        case FilmstripPosition::Right:  return p.x >= sz.x - zone;
+        default:                        return false;
+    }
+}
+
+void RenderViewerSplit::layout_filmstrip() {
+    if (!m_filmstrip) return;
+    const ktui::Vec2 sz = size();
+    if (!m_enabled || !m_revealed || sz.x <= 1.0f || sz.y <= 1.0f) {
+        m_filmstrip->layout(ktui::BoxConstraints{0.0f, 0.0f, 0.0f, 0.0f});
+        m_filmstrip->set_offset({0.0f, 0.0f});
+        return;
+    }
+
+    const float thick = RenderPhotoFilmstrip::kStripThickness;
+    const bool vert = (m_position == FilmstripPosition::Left || m_position == FilmstripPosition::Right);
+    const float pref = std::max(kThumbSize + kMainPad * 2.0f, m_filmstrip->preferred_extent());
+
+    if (vert) {
+        const float max_h = std::max(kThumbSize + kMainPad * 2.0f, sz.y - kFloatEdgePad * 2.0f);
+        const float fh = std::min(pref, max_h);
+        const float fw = std::min(thick, std::max(0.0f, sz.x - kFloatMargin * 2.0f));
+        const float fx = (m_position == FilmstripPosition::Left)
+            ? kFloatMargin
+            : std::max(kFloatMargin, sz.x - fw - kFloatMargin);
+        const float fy = std::round(std::max(kFloatEdgePad, (sz.y - fh) * 0.5f));
+        m_filmstrip->layout(ktui::BoxConstraints{fw, fw, fh, fh});
+        m_filmstrip->set_offset({std::round(fx), fy});
+    } else {
+        const float max_w = std::max(kThumbSize + kMainPad * 2.0f, sz.x - kFloatEdgePad * 2.0f);
+        const float fw = std::min(pref, max_w);
+        const float fh = std::min(thick, std::max(0.0f, sz.y - kFloatMargin * 2.0f));
+        const float fx = std::round(std::max(kFloatEdgePad, (sz.x - fw) * 0.5f));
+        const float fy = (m_position == FilmstripPosition::Top)
+            ? kFloatMargin
+            : std::max(kFloatMargin, sz.y - fh - kFloatMargin);
+        m_filmstrip->layout(ktui::BoxConstraints{fw, fw, fh, fh});
+        m_filmstrip->set_offset({fx, std::round(fy)});
+    }
 }
 
 void RenderViewerSplit::perform_layout() {
@@ -547,38 +616,12 @@ void RenderViewerSplit::perform_layout() {
     const float h = std::max(1.0f, std::isfinite(c.max_height) ? c.max_height : 600.0f);
     set_size({w, h});
 
-    if (!m_show_filmstrip || !m_filmstrip) {
-        if (m_filmstrip) {
-            m_filmstrip->layout(ktui::BoxConstraints{0.0f, 0.0f, 0.0f, 0.0f});
-            m_filmstrip->set_offset({0.0f, 0.0f});
-        }
-        if (m_canvas) {
-            m_canvas->layout(ktui::BoxConstraints{w, w, h, h});
-            m_canvas->set_offset({0.0f, 0.0f});
-        }
-        return;
+    // Canvas always occupies 100% of the viewer viewport (floating filmstrip takes zero layout space)
+    if (m_canvas) {
+        m_canvas->layout(ktui::BoxConstraints{w, w, h, h});
+        m_canvas->set_offset({0.0f, 0.0f});
     }
-
-    const float strip = RenderPhotoFilmstrip::kStripThickness;
-    if (m_orientation == FilmstripOrientation::Vertical) {
-        const float sw = std::min(strip, std::max(0.0f, w - 120.0f));
-        const float cw = std::max(1.0f, w - sw);
-        m_filmstrip->layout(ktui::BoxConstraints{sw, sw, h, h});
-        m_filmstrip->set_offset({0.0f, 0.0f});
-        if (m_canvas) {
-            m_canvas->layout(ktui::BoxConstraints{cw, cw, h, h});
-            m_canvas->set_offset({sw, 0.0f});
-        }
-    } else {
-        const float sh = std::min(strip, std::max(0.0f, h - 120.0f));
-        const float ch = std::max(1.0f, h - sh);
-        if (m_canvas) {
-            m_canvas->layout(ktui::BoxConstraints{w, w, ch, ch});
-            m_canvas->set_offset({0.0f, 0.0f});
-        }
-        m_filmstrip->layout(ktui::BoxConstraints{w, w, sh, sh});
-        m_filmstrip->set_offset({0.0f, ch});
-    }
+    layout_filmstrip();
 }
 
 void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
@@ -586,10 +629,32 @@ void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
         ktui::PaintContext::OffsetScope scope(ctx, m_canvas->offset());
         m_canvas->paint(ctx);
     }
-    if (m_show_filmstrip && m_filmstrip) {
+    if (m_enabled && m_revealed && m_filmstrip) {
         ktui::PaintContext::OffsetScope scope(ctx, m_filmstrip->offset());
         m_filmstrip->paint(ctx);
     }
+}
+
+ktui::InputMessageResult RenderViewerSplit::handle_input_message(const ktui::InputMessage& msg) {
+    if (!m_enabled || msg.kind != ktui::InputMessageKind::Pointer || !msg.pointer) {
+        return ktui::InputMessageResult::Ignored;
+    }
+    const auto& ev = *msg.pointer;
+    if (ev.kind_tag == ktui::PointerEventKind::Exit) {
+        if (!m_filmstrip || !m_filmstrip->is_dragging()) {
+            set_revealed(false);
+        }
+        return ktui::InputMessageResult::Ignored;
+    }
+    if (ev.kind_tag == ktui::PointerEventKind::Hover || ev.kind_tag == ktui::PointerEventKind::Move) {
+        if (m_filmstrip && m_filmstrip->is_dragging()) {
+            set_revealed(true);
+            return ktui::InputMessageResult::Ignored;
+        }
+        const float zone = m_revealed ? kKeepZone : kTriggerZone;
+        set_revealed(pointer_in_edge_zone(ev.local_position, zone));
+    }
+    return ktui::InputMessageResult::Ignored;
 }
 
 } // namespace kphoto

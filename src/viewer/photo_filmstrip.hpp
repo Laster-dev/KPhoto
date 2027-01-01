@@ -15,12 +15,25 @@
 
 namespace kphoto {
 
-enum class FilmstripOrientation : int {
-    Horizontal = 0, // Bottom bar (left-to-right)
-    Vertical = 1,   // Left sidebar (top-to-bottom)
+enum class FilmstripPosition : int {
+    Bottom = 0, // 底部（横向）
+    Top = 1,    // 顶部（横向）
+    Left = 2,   // 左侧（竖向）
+    Right = 3,  // 右侧（竖向）
 };
 
-// Async scrollable thumbnail filmstrip supporting both horizontal (bottom) and vertical (left) layouts
+enum class FilmstripOrientation : int {
+    Horizontal = 0,
+    Vertical = 1,
+};
+
+[[nodiscard]] inline FilmstripOrientation orientation_for_position(FilmstripPosition pos) noexcept {
+    return (pos == FilmstripPosition::Left || pos == FilmstripPosition::Right)
+        ? FilmstripOrientation::Vertical
+        : FilmstripOrientation::Horizontal;
+}
+
+// Async scrollable floating thumbnail filmstrip supporting horizontal (top/bottom) and vertical (left/right)
 class RenderPhotoFilmstrip final : public ktui::RenderBox {
 public:
     static constexpr float kStripThickness = 72.0f;
@@ -31,6 +44,8 @@ public:
     void set_on_select_index(std::function<void(int)> cb) { m_on_select_index = std::move(cb); }
     void set_orientation(FilmstripOrientation orient);
     [[nodiscard]] FilmstripOrientation orientation() const noexcept { return m_orientation; }
+    [[nodiscard]] bool is_dragging() const noexcept { return m_dragging; }
+    [[nodiscard]] float preferred_extent() const noexcept { return content_extent(); }
 
     // Updates the directory file list and active index (resets queue when list changes)
     void set_items(const std::vector<std::string>& files, int current_index);
@@ -99,27 +114,30 @@ private:
     std::thread m_worker;
 };
 
-// Lightweight container that arranges [canvas] and [filmstrip] either vertically (bottom strip)
-// or horizontally (left strip) without rebuilding or reparenting the widget tree.
+// Full-bleed viewer container: [canvas] always fills 100% of the viewport;
+// [filmstrip] floats on top along Top / Bottom / Left / Right and auto-hides unless pointer approaches that edge.
 class RenderViewerSplit final : public ktui::RenderBox {
 public:
     RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
                       std::shared_ptr<RenderPhotoFilmstrip> filmstrip);
     ~RenderViewerSplit() override;
 
-    void set_filmstrip_layout(bool visible, FilmstripOrientation orient);
+    void set_filmstrip_config(bool enabled, FilmstripPosition pos);
 
     void perform_layout() override;
     void paint(ktui::PaintContext& ctx) override;
-    ktui::InputMessageResult handle_input_message(const ktui::InputMessage&) override {
-        return ktui::InputMessageResult::Ignored;
-    }
+    ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override;
 
 private:
+    void layout_filmstrip();
+    void set_revealed(bool revealed);
+    [[nodiscard]] bool pointer_in_edge_zone(ktui::PointF p, float zone) const noexcept;
+
     std::shared_ptr<ktui::RenderBox> m_canvas;
     std::shared_ptr<RenderPhotoFilmstrip> m_filmstrip;
-    bool m_show_filmstrip{false};
-    FilmstripOrientation m_orientation{FilmstripOrientation::Horizontal};
+    bool m_enabled{false};
+    bool m_revealed{false};
+    FilmstripPosition m_position{FilmstripPosition::Bottom};
 };
 
 } // namespace kphoto

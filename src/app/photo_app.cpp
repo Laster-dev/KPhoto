@@ -41,12 +41,10 @@ void PhotoApp::update_zoom_readout(float zoom_pct) {
 void PhotoApp::update_filmstrip_visibility() {
     const bool enabled = m_settings.show_filmstrip.get();
     m_snap.filmstrip_open = enabled;
-    const bool visible = enabled && !m_snap.in_settings && !m_snap.is_fullscreen && m_navigator.count() > 1;
-    const auto orient = (m_settings.filmstrip_position_idx.get() == 1)
-        ? FilmstripOrientation::Vertical
-        : FilmstripOrientation::Horizontal;
+    const bool active = enabled && !m_snap.in_settings && !m_snap.is_fullscreen && m_navigator.count() > 1;
+    const auto pos = static_cast<FilmstripPosition>(std::clamp(m_settings.filmstrip_position_idx.get(), 0, 3));
     if (m_viewer_split) {
-        m_viewer_split->set_filmstrip_layout(visible, orient);
+        m_viewer_split->set_filmstrip_config(active, pos);
     }
 }
 

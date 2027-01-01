@@ -58,7 +58,7 @@ struct SettingsState {
     ktui::State<bool> upscale_small_images{false};
     ktui::State<bool> loop_navigation{true};
     ktui::State<bool> show_filmstrip{true};
-    ktui::State<int> filmstrip_position_idx{0}; // 0=Bottom (Horizontal), 1=Left (Vertical)
+    ktui::State<int> filmstrip_position_idx{0}; // 0=Bottom, 1=Top, 2=Left, 3=Right
     ktui::State<bool> always_on_top{false};
 
     // Remembered window geometry & recent file history

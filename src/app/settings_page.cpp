@@ -1,4 +1,5 @@
 #include "app/settings_page.hpp"
+#include "app/file_assoc.hpp"
 #include "icons.hpp"
 
 #include <algorithm>
@@ -342,6 +343,62 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                 }
                 if (state.on_chrome_sync) state.on_chrome_sync();
             }));
+
+        if (state.file_assoc_status_text.get().empty()) {
+            state.file_assoc_status_text.set(query_file_association_status().detail);
+        }
+
+        cards.push_back(
+            ktui::SettingsExpander("默认打开方式与文件关联")
+                .description("将 KPhoto 注册为当前用户的系统图片打开方式（无需管理员权限，支持 Windows / Linux / macOS）")
+                .expanded(true)
+                .items({
+                    ktui::SettingsCard("当前关联状态")
+                        .description("点击下方按钮注册后，即可在系统「默认应用」或右键「打开方式」中选择 KPhoto")
+                        .child(
+                            ktui::Text(state.file_assoc_status_text.get())
+                                .font_size(12.5f)
+                                .role(ktui::TextRole::Secondary)
+                                .bind(state.file_assoc_status_text, [](ktui::RenderText& t, const std::string& s) {
+                                    t.set_text(s);
+                                })
+                        ),
+                    ktui::SettingsCard("注册图片文件关联")
+                        .description("将 JPG / PNG / WebP / HEIC / AVIF / TIFF / GIF / SVG 等 23 种格式注册到当前用户配置")
+                        .child(
+                            ktui::Button("注册关联")
+                                .variant(ktui::ButtonVariant::Accent)
+                                .on_click([&state]() {
+                                    const auto res = register_file_associations();
+                                    state.file_assoc_status_text.set(res.message);
+                                    if (state.window) state.window->request_redraw();
+                                })
+                        ),
+                    ktui::SettingsCard("系统默认应用设置")
+                        .description("打开操作系统「默认应用」页面，将 KPhoto 一键设为默认图片查看器")
+                        .child(
+                            ktui::Button("打开系统设置")
+                                .variant(ktui::ButtonVariant::Standard)
+                                .on_click([&state]() {
+                                    if (!open_system_default_apps_settings()) {
+                                        state.file_assoc_status_text.set("无法自动打开系统默认应用设置，请在系统设置中手动选择 KPhoto");
+                                        if (state.window) state.window->request_redraw();
+                                    }
+                                })
+                        ),
+                    ktui::SettingsCard("移除文件关联")
+                        .description("清理 KPhoto 写入当前用户的注册表项或桌面入口文件")
+                        .child(
+                            ktui::Button("取消注册")
+                                .variant(ktui::ButtonVariant::Standard)
+                                .on_click([&state]() {
+                                    const auto res = unregister_file_associations();
+                                    state.file_assoc_status_text.set(res.message);
+                                    if (state.window) state.window->request_redraw();
+                                })
+                        )
+                })
+        );
 
         cards.push_back(
             ktui::SettingsCard("恢复默认设置")

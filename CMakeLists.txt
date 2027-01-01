@@ -648,6 +648,7 @@ endif()
 # ==================== KPhoto Executable ====================
 set(KPHOTO_SOURCES
     src/main.cpp
+    src/app/file_assoc.cpp
     src/app/image_loader.cpp
     src/app/photo_app.cpp
     src/app/platform_utils.cpp

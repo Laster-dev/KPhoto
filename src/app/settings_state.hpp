@@ -64,6 +64,7 @@ struct SettingsState {
     float window_width{1120.0f};
     float window_height{720.0f};
     std::vector<std::string> recent_files;
+    ktui::State<std::string> file_assoc_status_text{};
 };
 
 inline constexpr size_t kMaxRecentFiles = 12;

@@ -318,14 +318,27 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
         }
     }
 
-    // AutoHide (Floating) mode: clean borderless frosted pill
+    // AutoHide (Floating) mode: clean borderless frosted pill with native KTUI Spring Slide+Fade
     ktui::Alignment edge_align = ktui::Alignment::bottom_center();
+    ktui::Vec2 slide_vec{0.0f, 18.0f};
     switch (pos) {
-        case FilmstripPosition::Top:    edge_align = ktui::Alignment::top_center(); break;
-        case FilmstripPosition::Left:   edge_align = ktui::Alignment::center_left(); break;
-        case FilmstripPosition::Right:  edge_align = ktui::Alignment::center_right(); break;
+        case FilmstripPosition::Top:
+            edge_align = ktui::Alignment::top_center();
+            slide_vec = {0.0f, -18.0f};
+            break;
+        case FilmstripPosition::Left:
+            edge_align = ktui::Alignment::center_left();
+            slide_vec = {-18.0f, 0.0f};
+            break;
+        case FilmstripPosition::Right:
+            edge_align = ktui::Alignment::center_right();
+            slide_vec = {18.0f, 0.0f};
+            break;
         case FilmstripPosition::Bottom:
-        default:                        edge_align = ktui::Alignment::bottom_center(); break;
+        default:
+            edge_align = ktui::Alignment::bottom_center();
+            slide_vec = {0.0f, 18.0f};
+            break;
     }
 
     ktui::WidgetPtr floating_card = vertical
@@ -358,12 +371,14 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
     ktui::WidgetPtr floating_overlay = ktui::Align {
         ktui::Visibility { std::move(floating_card) }
             .visible(revealed_state.get())
+            .animate_slide(slide_vec)
             .bind(&ktui::RenderVisibility::set_visible, revealed_state)
     }.alignment(edge_align);
 
     ktui::WidgetPtr handle_overlay = ktui::Align {
         ktui::Visibility { std::move(edge_handle) }
             .visible(handle_visible_state.get())
+            .animate_slide(ktui::Vec2{0.0f, 0.0f})
             .bind(&ktui::RenderVisibility::set_visible, handle_visible_state)
     }.alignment(edge_align);
 

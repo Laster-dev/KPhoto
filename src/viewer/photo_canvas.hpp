@@ -15,6 +15,7 @@ public:
     RenderPhotoCanvas();
 
     void set_image(std::shared_ptr<DecodedImage> img);
+    void set_loading(bool loading, std::string loading_name = {});
     [[nodiscard]] const std::shared_ptr<DecodedImage>& image() const noexcept { return m_image; }
 
     void set_on_zoom_changed(std::function<void(float)> cb) { m_on_zoom_changed = std::move(cb); }
@@ -35,7 +36,8 @@ public:
     void paint(ktui::PaintContext& ctx) override;
     ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override;
 
-    // Called from animation tick if an animated image is playing
+    // Called on UI thread from animation ticker; returns true only when frame index actually advanced
+    [[nodiscard]] bool tick_animation();
     [[nodiscard]] bool needs_animation_tick() const noexcept;
 
 private:
@@ -46,6 +48,8 @@ private:
     void notify_zoom();
 
     std::shared_ptr<DecodedImage> m_image;
+    bool m_loading{false};
+    std::string m_loading_name;
     bool m_fullscreen_mode{false};
     bool m_edge_bottom_active{false};
     bool m_fit_mode{true};

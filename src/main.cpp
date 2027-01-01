@@ -8,8 +8,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -198,33 +200,117 @@ int main(int argc, char** argv) {
         sync_chrome();
     };
 
+    // Background async image loader + folder scanner (never blocks UI thread)
+    struct LoadRequest {
+        uint64_t generation{0};
+        std::string path;
+        bool rescan_folder{false};
+    };
+    std::mutex loader_mtx;
+    std::condition_variable loader_cv;
+    bool loader_stop{false};
+    bool has_pending_load{false};
+    LoadRequest pending_load{};
+    std::atomic<uint64_t> active_load_gen{0};
+
+    // Animation ticker wakeup state (0% CPU when viewing static images)
+    std::mutex anim_mtx;
+    std::condition_variable anim_cv;
+    bool anim_stop{false};
+    bool anim_active{false};
+    auto set_anim_active = [&](bool active) {
+        {
+            std::lock_guard<std::mutex> lk(anim_mtx);
+            if (anim_active == active) return;
+            anim_active = active;
+        }
+        anim_cv.notify_one();
+    };
+
+    auto extract_file_name = [](const std::string& p) -> std::string {
+        const size_t pos = p.find_last_of("\\/");
+        return (pos == std::string::npos) ? p : p.substr(pos + 1);
+    };
+
+    std::thread loader_thread([&]() {
+        for (;;) {
+            LoadRequest req;
+            {
+                std::unique_lock<std::mutex> lk(loader_mtx);
+                loader_cv.wait(lk, [&]() { return loader_stop || has_pending_load; });
+                if (loader_stop) break;
+                req = std::move(pending_load);
+                has_pending_load = false;
+            }
+            if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
+
+            // Phase 1: Decode image on worker thread and deliver immediately
+            auto decoded = std::make_shared<kphoto::DecodedImage>(codecs.decode_file(req.path));
+            if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
+
+            const uint64_t gen = req.generation;
+            const std::string loaded_path = req.path;
+            ktui::Application::post_task_if_alive([&, gen, loaded_path, decoded]() {
+                if (gen != active_load_gen.load(std::memory_order_acquire)) return;
+                current_path = loaded_path;
+                canvas->set_image(decoded);
+
+                const bool ok = decoded->ok();
+                snap.has_image = ok;
+                snap.can_navigate = (navigator.count() > 1);
+                snap.can_rotate = (ok && !decoded->is_svg);
+                snap.file_name = decoded->file_name.empty() ? "KPhoto" : decoded->file_name;
+                if (ok) {
+                    char dbuf[48];
+                    std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
+                    snap.dimensions_text = dbuf;
+                } else {
+                    snap.dimensions_text.clear();
+                }
+                if (navigator.count() > 1) {
+                    snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
+                } else {
+                    snap.index_text.clear();
+                }
+                set_anim_active(ok && decoded->is_animated());
+                update_zoom_readout(canvas->current_zoom_percent());
+            });
+
+            // Phase 2: Scan sibling folder in background after image is already visible
+            if (req.rescan_folder) {
+                auto scanned = std::make_shared<kphoto::FolderNavigator>();
+                scanned->scan_for_file(req.path);
+                if (req.generation != active_load_gen.load(std::memory_order_acquire)) continue;
+                ktui::Application::post_task_if_alive([&, gen, scanned]() {
+                    if (gen != active_load_gen.load(std::memory_order_acquire)) return;
+                    navigator = std::move(*scanned);
+                    snap.can_navigate = (navigator.count() > 1);
+                    if (navigator.count() > 1) {
+                        snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
+                    } else {
+                        snap.index_text.clear();
+                    }
+                    sync_chrome();
+                });
+            }
+        }
+    });
+
     auto open_image_file = [&](const std::string& path, bool rescan_folder) {
         if (path.empty()) return;
-        if (rescan_folder) {
-            navigator.scan_for_file(path);
+        const uint64_t gen = active_load_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const std::string fname = extract_file_name(path);
+        snap.file_name = fname.empty() ? "KPhoto" : fname;
+        if (!canvas->image()) {
+            canvas->set_loading(true, snap.file_name);
         }
-        auto decoded = std::make_shared<kphoto::DecodedImage>(codecs.decode_file(path));
-        current_path = path;
-        canvas->set_image(decoded);
-
-        const bool ok = decoded->ok();
-        snap.has_image = ok;
-        snap.can_navigate = (navigator.count() > 1);
-        snap.can_rotate = (ok && !decoded->is_svg);
-        snap.file_name = decoded->file_name.empty() ? "KPhoto" : decoded->file_name;
-        if (ok) {
-            char dbuf[48];
-            std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
-            snap.dimensions_text = dbuf;
-        } else {
-            snap.dimensions_text.clear();
+        sync_chrome();
+        {
+            std::lock_guard<std::mutex> lk(loader_mtx);
+            pending_load = LoadRequest{gen, path, rescan_folder};
+            has_pending_load = true;
         }
-        if (navigator.count() > 1) {
-            snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
-        } else {
-            snap.index_text.clear();
-        }
-        update_zoom_readout(canvas->current_zoom_percent());
+        loader_cv.notify_one();
     };
 
     auto trigger_open_dialog = [&]() {
@@ -577,18 +663,23 @@ int main(int argc, char** argv) {
         .spacing(0.0f)
     );
 
-    std::atomic<bool> stop_ticker{false};
     std::thread anim_ticker([&]() {
-        while (!stop_ticker.load(std::memory_order_relaxed)) {
-            if (canvas->needs_animation_tick()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
-                if (!stop_ticker.load(std::memory_order_relaxed)) {
-                    canvas->mark_needs_paint();
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(anim_mtx);
+                anim_cv.wait(lk, [&]() { return anim_stop || anim_active; });
+                if (anim_stop) break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            {
+                std::lock_guard<std::mutex> lk(anim_mtx);
+                if (anim_stop || !anim_active) continue;
+            }
+            ktui::Application::post_task_if_alive([&]() {
+                if (canvas->tick_animation()) {
                     win->request_redraw();
                 }
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
-            }
+            });
         }
     });
 
@@ -600,7 +691,18 @@ int main(int argc, char** argv) {
     win->show();
     const int rc = app.run();
 
-    stop_ticker.store(true, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(anim_mtx);
+        anim_stop = true;
+    }
+    anim_cv.notify_all();
     if (anim_ticker.joinable()) anim_ticker.join();
+
+    {
+        std::lock_guard<std::mutex> lk(loader_mtx);
+        loader_stop = true;
+    }
+    loader_cv.notify_all();
+    if (loader_thread.joinable()) loader_thread.join();
     return rc;
 }

@@ -108,21 +108,31 @@ jobs:
 
       - name: Configure (Windows Clang-CL)
         if: matrix.platform == 'windows'
-        run: >
-          cmake -B build -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DKPHOTO_VERSION=${{ steps.ver.outputs.version }}
-          -DCMAKE_C_COMPILER=clang-cl
-          -DCMAKE_CXX_COMPILER=clang-cl
-          -DCMAKE_LINKER=lld-link
-          -DCMAKE_AR=llvm-lib
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DCMAKE_C_FLAGS="--target=${{ matrix.clang_target }}"
-          -DCMAKE_CXX_FLAGS="--target=${{ matrix.clang_target }}"
-          -DFETCHCONTENT_BASE_DIR=../.deps-cache
-          -DKPHOTO_BUILD_TESTS=ON
-          ${{ matrix.cmake_extra }}
+        shell: pwsh
+        run: |
+          $clang = (Get-Command clang-cl).Source -replace '\\','/'
+          $lld   = (Get-Command lld-link).Source -replace '\\','/'
+          $ar    = (Get-Command llvm-lib).Source -replace '\\','/'
+          $deps  = "$($PWD.Path)/.deps-cache" -replace '\\','/'
+          $cmakeArgs = @(
+            '-B', 'build', '-G', 'Ninja',
+            '-DCMAKE_BUILD_TYPE=Release',
+            '-DKPHOTO_VERSION=${{ steps.ver.outputs.version }}',
+            "-DCMAKE_C_COMPILER=$clang",
+            "-DCMAKE_CXX_COMPILER=$clang",
+            "-DCMAKE_LINKER=$lld",
+            "-DCMAKE_AR=$ar",
+            '-DCMAKE_C_COMPILER_LAUNCHER=sccache',
+            '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache',
+            '-DCMAKE_C_FLAGS=--target=${{ matrix.clang_target }}',
+            '-DCMAKE_CXX_FLAGS=--target=${{ matrix.clang_target }}',
+            "-DFETCHCONTENT_BASE_DIR=$deps",
+            '-DKPHOTO_BUILD_TESTS=ON'
+          )
+          if ('${{ matrix.target }}' -eq 'windows-arm64') {
+            $cmakeArgs += @('-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_SYSTEM_PROCESSOR=ARM64')
+          }
+          & cmake @cmakeArgs
 
       - name: Configure (Linux Clang)
         if: matrix.platform == 'linux'
@@ -134,7 +144,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DFETCHCONTENT_BASE_DIR=../.deps-cache
+          -DFETCHCONTENT_BASE_DIR="${GITHUB_WORKSPACE}/.deps-cache"
           -DKPHOTO_BUILD_TESTS=ON
           ${{ matrix.cmake_extra }}
 

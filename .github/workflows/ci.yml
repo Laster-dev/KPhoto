@@ -33,17 +33,22 @@ jobs:
             kphoto-clang-windows-x64-${{ hashFiles('CMakeLists.txt') }}-
             kphoto-clang-windows-x64-
       - name: Configure (Windows x64 Clang-CL Release)
-        run: >
-          cmake -B build -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_C_COMPILER=clang-cl
-          -DCMAKE_CXX_COMPILER=clang-cl
-          -DCMAKE_LINKER=lld-link
-          -DCMAKE_AR=llvm-lib
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DFETCHCONTENT_BASE_DIR=../.deps-cache
-          -DKPHOTO_BUILD_TESTS=ON
+        shell: pwsh
+        run: |
+          $clang = (Get-Command clang-cl).Source -replace '\\','/'
+          $lld   = (Get-Command lld-link).Source -replace '\\','/'
+          $ar    = (Get-Command llvm-lib).Source -replace '\\','/'
+          $deps  = "$($PWD.Path)/.deps-cache" -replace '\\','/'
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER="$clang" `
+            -DCMAKE_CXX_COMPILER="$clang" `
+            -DCMAKE_LINKER="$lld" `
+            -DCMAKE_AR="$ar" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DFETCHCONTENT_BASE_DIR="$deps" `
+            -DKPHOTO_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --target KPhoto kphoto_codec_tests -j
       - name: Run Unit Tests
@@ -84,7 +89,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DFETCHCONTENT_BASE_DIR=../.deps-cache
+          -DFETCHCONTENT_BASE_DIR="${GITHUB_WORKSPACE}/.deps-cache"
           -DKPHOTO_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --target KPhoto kphoto_codec_tests -j

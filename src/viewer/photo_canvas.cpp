@@ -411,11 +411,12 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
         if (std::abs(dy) > 1e-4f) {
             const bool ctrl = ev.modifiers.ctrl;
             const bool do_navigate = (m_wheel_behavior == WheelBehavior::Navigate) ? !ctrl : ctrl;
+            // KerneTile scroll convention: wheel up -> dy < 0, wheel down -> dy > 0
             if (do_navigate && m_on_navigate_step) {
-                m_on_navigate_step(dy > 0.0f ? -1 : 1);
+                m_on_navigate_step(dy < 0.0f ? -1 : 1);
                 return ktui::InputMessageResult::Handled;
             }
-            const float factor = (dy > 0.0f) ? kZoomStep : (1.0f / kZoomStep);
+            const float factor = (dy < 0.0f) ? kZoomStep : (1.0f / kZoomStep);
             zoom_at_point(effective_scale() * factor, ev.local_position);
             return ktui::InputMessageResult::Handled;
         }

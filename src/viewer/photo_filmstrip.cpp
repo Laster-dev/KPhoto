@@ -419,7 +419,7 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
     if (ev.kind_tag == ktui::PointerEventKind::Scroll) {
         const float delta = (std::abs(ev.delta.x) > 1e-4f) ? ev.delta.x : ev.delta.y;
         if (std::abs(delta) > 1e-4f && max_scroll_x() > 0.0f) {
-            m_scroll_x -= delta * 72.0f;
+            m_scroll_x += delta * 2.0f;
             clamp_scroll();
             request_visible_thumbnails();
             mark_needs_paint();

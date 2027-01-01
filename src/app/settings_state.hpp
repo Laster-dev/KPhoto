@@ -57,12 +57,16 @@ struct SettingsState {
     ktui::State<int> slideshow_interval_idx{1}; // 0=2s, 1=3s, 2=5s, 3=10s
     ktui::State<bool> upscale_small_images{false};
     ktui::State<bool> loop_navigation{true};
+    ktui::State<bool> show_filmstrip{true};
     ktui::State<bool> always_on_top{false};
 
-    // Remembered window geometry
+    // Remembered window geometry & recent file history
     float window_width{1120.0f};
     float window_height{720.0f};
+    std::vector<std::string> recent_files;
 };
+
+inline constexpr size_t kMaxRecentFiles = 12;
 
 [[nodiscard]] std::string default_settings_config_path();
 void ensure_system_fonts(SettingsState& state);
@@ -81,5 +85,7 @@ void reset_default_settings(SettingsState& state);
 
 void load_settings_config(SettingsState& state);
 void save_settings_config(const SettingsState& state);
+void add_recent_file(SettingsState& state, const std::string& path);
+void clear_recent_files(SettingsState& state);
 
 } // namespace kphoto

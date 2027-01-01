@@ -7,6 +7,7 @@
 #include "kernetile.hpp"
 #include "viewer/photo_canvas.hpp"
 #include "viewer/photo_chrome.hpp"
+#include "viewer/photo_filmstrip.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +36,62 @@ std::string format_file_size(uint64_t bytes) {
         std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
     }
     return buf;
+}
+
+std::string format_image_info_text(const kphoto::DecodedImage* img, const std::string& full_path) {
+    if (!img || !img->ok()) return {};
+    std::string out;
+    auto add_line = [&](const char* label, const std::string& value) {
+        if (value.empty()) return;
+        out += label;
+        out += ": ";
+        out += value;
+        out += "\n";
+    };
+
+    add_line("文件名称", img->file_name);
+    std::string fmt = kphoto::image_format_name(img->format);
+    if (!img->codec_name.empty()) {
+        fmt += " (" + img->codec_name + ")";
+    }
+    add_line("图像格式", fmt);
+
+    char dim_buf[64];
+    std::snprintf(dim_buf, sizeof(dim_buf), "%u × %u px", img->original_width, img->original_height);
+    add_line("分辨率", dim_buf);
+    add_line("文件大小", format_file_size(img->file_size_bytes));
+
+    if (img->is_animated()) {
+        add_line("动画帧数", std::to_string(img->frame_count()) + " 帧");
+    }
+    if (img->is_multipage()) {
+        add_line("当前页码",
+                 "第 " + std::to_string(img->current_page + 1) + " / " + std::to_string(img->page_count()) + " 页");
+    }
+    if (!img->icc_profile_name.empty()) {
+        std::string icc_text = img->icc_profile_name;
+        if (img->icc_applied) icc_text += " → sRGB";
+        add_line("色彩配置", icc_text);
+    }
+    add_line("文件路径", full_path);
+
+    if (img->exif.present) {
+        out += "\n[EXIF 拍摄信息]\n";
+        if (!img->exif.make.empty() || !img->exif.model.empty()) {
+            std::string cam = img->exif.model;
+            if (!img->exif.make.empty() && cam.find(img->exif.make) == std::string::npos) {
+                cam = img->exif.make + (cam.empty() ? "" : (" " + cam));
+            }
+            add_line("相机型号", cam);
+        }
+        add_line("拍摄时间", img->exif.date_time);
+        add_line("焦距", img->exif.focal_length);
+        add_line("光圈", img->exif.f_number);
+        add_line("快门速度", img->exif.exposure_time);
+        if (img->exif.iso > 0) add_line("ISO", std::to_string(img->exif.iso));
+        add_line("处理软件", img->exif.software);
+    }
+    return out;
 }
 
 ktui::WidgetPtr build_info_dialog_content(const kphoto::DecodedImage* img, const std::string& full_path) {
@@ -275,15 +332,27 @@ int main(int argc, char** argv) {
     settings_state.window = win.get();
 
     ktui::State<bool> show_top_bar{true};
+    ktui::State<bool> show_filmstrip_bar{false};
     ktui::State<bool> show_bottom_bar{true};
     ktui::State<bool> show_viewer{true};
     ktui::State<bool> in_settings_state{false};
     uint64_t info_dialog_overlay_id{0};
 
     auto canvas = std::make_shared<kphoto::RenderPhotoCanvas>();
+    auto filmstrip = std::make_shared<kphoto::RenderPhotoFilmstrip>(&codecs);
     std::shared_ptr<kphoto::RenderPhotoTopBar> top_bar;
     std::shared_ptr<kphoto::RenderPhotoBottomBar> bottom_bar;
     std::string current_path;
+
+    snap.recent_files = settings_state.recent_files;
+    snap.filmstrip_open = settings_state.show_filmstrip.get();
+
+    auto update_filmstrip_visibility = [&]() {
+        const bool enabled = settings_state.show_filmstrip.get();
+        snap.filmstrip_open = enabled;
+        const bool visible = enabled && !snap.in_settings && !snap.is_fullscreen && navigator.count() > 1;
+        show_filmstrip_bar.set(visible);
+    };
 
     auto sync_chrome = [&]() {
         if (top_bar) top_bar->update(snap);
@@ -444,6 +513,11 @@ int main(int argc, char** argv) {
                     } else {
                         snap.page_text.clear();
                     }
+                    kphoto::add_recent_file(settings_state, loaded_path);
+                    snap.recent_files = settings_state.recent_files;
+                    if (!decoded->is_svg && decoded->buffer && decoded->buffer->valid()) {
+                        filmstrip->seed_thumbnail(loaded_path, *decoded->buffer);
+                    }
                 } else {
                     snap.dimensions_text.clear();
                     snap.is_multipage = false;
@@ -451,9 +525,11 @@ int main(int argc, char** argv) {
                 }
                 if (navigator.count() > 1) {
                     snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
+                    filmstrip->set_current_index(navigator.current_index());
                 } else {
                     snap.index_text.clear();
                 }
+                update_filmstrip_visibility();
                 set_anim_active(ok && decoded->is_animated());
                 update_zoom_readout(canvas->current_zoom_percent());
             });
@@ -478,6 +554,8 @@ int main(int argc, char** argv) {
                     } else {
                         snap.index_text.clear();
                     }
+                    filmstrip->set_items(navigator.files(), navigator.current_index());
+                    update_filmstrip_visibility();
                     sync_chrome();
                 });
             }
@@ -569,12 +647,33 @@ int main(int argc, char** argv) {
         canvas->set_wheel_behavior(static_cast<kphoto::WheelBehavior>(settings_state.wheel_behavior_idx.get()));
         canvas->set_upscale_small_images(settings_state.upscale_small_images.get());
         navigator.set_loop_navigation(settings_state.loop_navigation.get());
+        update_filmstrip_visibility();
         reset_slideshow_timer();
-        win->request_redraw();
+        sync_chrome();
     };
+
+    filmstrip->set_on_select_index([&](int idx) {
+        if (idx >= 0 && idx < static_cast<int>(navigator.count()) && idx != navigator.current_index()) {
+            open_image_file(navigator.jump_to(idx), false);
+        }
+    });
 
     kphoto::ChromeActions actions;
     actions.on_open = trigger_open_dialog;
+    actions.on_open_recent = [&](const std::string& path) {
+        open_image_file(path, true);
+    };
+    actions.on_clear_recent = [&]() {
+        kphoto::clear_recent_files(settings_state);
+        snap.recent_files.clear();
+        sync_chrome();
+    };
+    actions.on_toggle_filmstrip = [&](bool on) {
+        settings_state.show_filmstrip.set(on);
+        kphoto::save_settings_config(settings_state);
+        update_filmstrip_visibility();
+        sync_chrome();
+    };
     actions.on_prev = [&]() {
         if (navigator.has_prev()) open_image_file(navigator.step(-1), false);
     };
@@ -666,6 +765,8 @@ int main(int argc, char** argv) {
         if (!move_file_to_recycle_bin(current_path)) return;
         clear_preload_cache();
         const std::string next = navigator.remove_current();
+        filmstrip->set_items(navigator.files(), navigator.current_index());
+        update_filmstrip_visibility();
         if (!next.empty()) {
             if (navigator.count() <= 1) set_slideshow_active(false);
             open_image_file(next, false);
@@ -705,16 +806,25 @@ int main(int argc, char** argv) {
         snap.info_open = true;
         sync_chrome();
 
+        auto img_ptr = canvas->image();
+        const std::string info_copy_text = format_image_info_text(img_ptr.get(), current_path);
+
         auto dlg = ktui::ContentDialog("图片信息")
-            .child(build_info_dialog_content(canvas->image().get(), current_path))
-            .close_button("")
+            .child(build_info_dialog_content(img_ptr.get(), current_path))
+            .close_button("关闭")
             .width(440.0f)
             .dismiss_on_outside_click(true)
-            .on_result([&](ktui::ContentDialogResult) {
+            .on_result([&, info_copy_text](ktui::ContentDialogResult res) {
+                if (res == ktui::ContentDialogResult::Primary && !info_copy_text.empty()) {
+                    ktui::Clipboard::set_text(info_copy_text);
+                }
                 info_dialog_overlay_id = 0;
                 snap.info_open = false;
                 sync_chrome();
             });
+        if (!info_copy_text.empty()) {
+            dlg.primary_button("复制信息");
+        }
         info_dialog_overlay_id = dlg.show(win.get());
         if (info_dialog_overlay_id == 0) {
             snap.info_open = false;
@@ -728,6 +838,7 @@ int main(int argc, char** argv) {
         win->set_show_titlebar(!fs);
         show_top_bar.set(!fs);
         show_bottom_bar.set(!fs);
+        update_filmstrip_visibility();
         if (fs) {
             close_info_dialog();
         }
@@ -757,6 +868,7 @@ int main(int argc, char** argv) {
         show_viewer.set(!open);
         show_top_bar.set(true);
         show_bottom_bar.set(!open);
+        update_filmstrip_visibility();
         sync_chrome();
     };
 
@@ -780,6 +892,7 @@ int main(int argc, char** argv) {
             win->set_show_titlebar(!fs);
             show_top_bar.set(!fs);
             show_bottom_bar.set(!fs);
+            update_filmstrip_visibility();
             canvas->set_fullscreen_mode(fs);
             sync_chrome();
         }
@@ -916,6 +1029,13 @@ int main(int argc, char** argv) {
         if (!snap.in_settings) { actions.on_toggle_info(!snap.info_open); return true; }
         return false;
     });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('t')}, [&]() {
+        if (!snap.in_settings && navigator.count() > 1) {
+            actions.on_toggle_filmstrip(!settings_state.show_filmstrip.get());
+            return true;
+        }
+        return false;
+    });
     fm.register_shortcut({ktui::LogicalKey::f11}, [&]() {
         if (!snap.in_settings) { actions.on_toggle_fullscreen(!win->is_fullscreen()); return true; }
         return false;
@@ -944,6 +1064,9 @@ int main(int argc, char** argv) {
         std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoTopBar>>(top_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_top_bar);
     ktui::WidgetPtr canvas_w = std::make_shared<kphoto::PhotoCanvasWidget>(canvas);
+    ktui::WidgetPtr filmstrip_w = ktui::Visibility {
+        std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoFilmstrip>>(filmstrip)
+    }.visible(false).bind(&ktui::RenderVisibility::set_visible, show_filmstrip_bar);
     ktui::WidgetPtr bottom_bar_w = ktui::Visibility {
         std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoBottomBar>>(bottom_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_bottom_bar);
@@ -966,6 +1089,7 @@ int main(int argc, char** argv) {
                 }
                 .fit(ktui::StackFit::Expand)
             },
+            std::move(filmstrip_w),
             std::move(bottom_bar_w)
         }
         .align_items(ktui::AlignItems::Stretch)
@@ -1028,6 +1152,7 @@ int main(int argc, char** argv) {
     win->show();
     const int rc = app.run();
     kphoto::save_settings_config(settings_state);
+    filmstrip->shutdown();
 
     {
         std::lock_guard<std::mutex> lk(slideshow_mtx);

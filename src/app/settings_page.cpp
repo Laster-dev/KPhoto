@@ -326,6 +326,13 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
             }));
 
         cards.push_back(make_toggle_card(
+            "显示底部缩略图胶片条", "多图浏览时在底部工具栏上方显示可横向滚动的缩略图条（快捷键 T 随时切换）",
+            state.show_filmstrip,
+            [&state](bool) {
+                if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
+            }));
+
+        cards.push_back(make_toggle_card(
             "窗口置顶", "使 KPhoto 始终保持在其他普通窗口最前方",
             state.always_on_top,
             [&state](bool on) {

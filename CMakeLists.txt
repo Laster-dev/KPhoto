@@ -652,6 +652,7 @@ set(KPHOTO_SOURCES
     src/app/settings_page.cpp
     src/viewer/photo_canvas.cpp
     src/viewer/photo_chrome.cpp
+    src/viewer/photo_filmstrip.cpp
 )
 if (WIN32)
     list(APPEND KPHOTO_SOURCES resources/kphoto.rc)

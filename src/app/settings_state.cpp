@@ -291,6 +291,7 @@ void reset_default_settings(SettingsState& state) {
     state.slideshow_interval_idx.set(1);
     state.upscale_small_images.set(false);
     state.loop_navigation.set(true);
+    state.show_filmstrip.set(true);
     state.always_on_top.set(false);
     apply_all_settings(state);
     save_settings_config(state);
@@ -332,10 +333,16 @@ void load_settings_config(SettingsState& state) {
         else if (key == "slideshow_interval_idx") state.slideshow_interval_idx.set(std::clamp(parse_int(val, 1), 0, 3));
         else if (key == "upscale_small_images") state.upscale_small_images.set(parse_int(val, 0) != 0);
         else if (key == "loop_navigation") state.loop_navigation.set(parse_int(val, 1) != 0);
+        else if (key == "show_filmstrip") state.show_filmstrip.set(parse_int(val, 1) != 0);
         else if (key == "always_on_top") state.always_on_top.set(parse_int(val, 0) != 0);
         else if (key == "settings_pivot_idx") state.settings_pivot_idx.set(std::clamp(parse_int(val, 0), 0, 2));
         else if (key == "window_width") state.window_width = static_cast<float>(std::clamp(parse_double(val, 1120.0), 600.0, 3840.0));
         else if (key == "window_height") state.window_height = static_cast<float>(std::clamp(parse_double(val, 720.0), 400.0, 2160.0));
+        else if (key.size() > 7 && key.substr(0, 7) == "recent_" && !val.empty()) {
+            if (state.recent_files.size() < kMaxRecentFiles) {
+                state.recent_files.emplace_back(val);
+            }
+        }
     }
     std::fclose(fp);
 }
@@ -370,11 +377,53 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "slideshow_interval_idx=%d\n", std::clamp(state.slideshow_interval_idx.get(), 0, 3));
     std::fprintf(fp, "upscale_small_images=%d\n", state.upscale_small_images.get() ? 1 : 0);
     std::fprintf(fp, "loop_navigation=%d\n", state.loop_navigation.get() ? 1 : 0);
+    std::fprintf(fp, "show_filmstrip=%d\n", state.show_filmstrip.get() ? 1 : 0);
     std::fprintf(fp, "always_on_top=%d\n", state.always_on_top.get() ? 1 : 0);
     std::fprintf(fp, "settings_pivot_idx=%d\n", std::clamp(state.settings_pivot_idx.get(), 0, 2));
     std::fprintf(fp, "window_width=%.0f\n", std::clamp(state.window_width, 600.0f, 3840.0f));
     std::fprintf(fp, "window_height=%.0f\n", std::clamp(state.window_height, 400.0f, 2160.0f));
+    const size_t n_recent = std::min(state.recent_files.size(), kMaxRecentFiles);
+    for (size_t i = 0; i < n_recent; ++i) {
+        if (!state.recent_files[i].empty()) {
+            std::fprintf(fp, "recent_%zu=%s\n", i, state.recent_files[i].c_str());
+        }
+    }
     std::fclose(fp);
+}
+
+namespace {
+std::string normalize_recent_key(std::string_view p) {
+    std::string out;
+    out.reserve(p.size());
+    for (char c : p) {
+        if (c == '\\') c = '/';
+#if defined(_WIN32)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+#endif
+        out.push_back(c);
+    }
+    return out;
+}
+} // namespace
+
+void add_recent_file(SettingsState& state, const std::string& path) {
+    if (path.empty()) return;
+    if (path.find('\n') != std::string::npos || path.find('\r') != std::string::npos) return;
+    const std::string key = normalize_recent_key(path);
+    auto& list = state.recent_files;
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const std::string& existing) {
+        return normalize_recent_key(existing) == key;
+    }), list.end());
+    list.insert(list.begin(), path);
+    if (list.size() > kMaxRecentFiles) {
+        list.resize(kMaxRecentFiles);
+    }
+    save_settings_config(state);
+}
+
+void clear_recent_files(SettingsState& state) {
+    state.recent_files.clear();
+    save_settings_config(state);
 }
 
 } // namespace kphoto

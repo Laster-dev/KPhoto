@@ -26,6 +26,7 @@ enum BottomBtnId {
     kBotPrevPage,
     kBotNextPage,
     kBotInfo,
+    kBotFilmstrip,
     kBotFit,
     kBotActual,
     kBotZoomPill,
@@ -235,6 +236,26 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
     const bool no_img = !m_snap.has_image;
     const bool no_rot = !m_snap.can_rotate;
     std::vector<ktui::MenuFlyoutItem> items;
+
+    std::vector<ktui::MenuFlyoutItem> recent_sub;
+    if (m_snap.recent_files.empty()) {
+        recent_sub.push_back(ktui::MenuFlyoutItem("暂无历史记录").disabled(true));
+    } else {
+        for (const auto& path : m_snap.recent_files) {
+            const size_t sep = path.find_last_of("\\/");
+            std::string label = (sep == std::string::npos) ? path : path.substr(sep + 1);
+            if (label.empty()) label = path;
+            recent_sub.push_back(ktui::MenuFlyoutItem(std::move(label))
+                .on_click([cb = m_actions.on_open_recent, path]() { if (cb) cb(path); }));
+        }
+        recent_sub.push_back(ktui::MenuFlyoutItem::separator());
+        recent_sub.push_back(ktui::MenuFlyoutItem("清空历史记录")
+            .on_click([cb = m_actions.on_clear_recent]() { if (cb) cb(); }));
+    }
+    items.push_back(ktui::MenuFlyoutItem("最近打开")
+        .sub_items(std::move(recent_sub)));
+    items.push_back(ktui::MenuFlyoutItem::separator());
+
     items.push_back(ktui::MenuFlyoutItem(m_snap.slideshow_active ? "停止幻灯片" : "幻灯片播放")
         .shortcut("F5")
         .disabled(!m_snap.can_navigate)
@@ -387,8 +408,8 @@ void RenderPhotoBottomBar::rebuild_layout() {
     lx += kIconBtnSz + 10.0f;
     m_dims_x = lx;
 
-    // Center: [i Info] [Fit] (matching Win11 Photos bottom center)
-    const float center_w = kIconBtnSz * 2.0f + 6.0f;
+    // Center: [i Info] [Filmstrip] [Fit]
+    const float center_w = kIconBtnSz * 3.0f + 12.0f;
     const float cx0 = std::round((w - center_w) * 0.5f);
     if (cx0 > m_dims_x + 110.0f) {
         m_btns.push_back(Btn{
@@ -397,6 +418,11 @@ void RenderPhotoBottomBar::rebuild_layout() {
         });
         m_btns.push_back(Btn{
             ktui::Rect::from_xywh(cx0 + kIconBtnSz + 6.0f, y, kIconBtnSz, kIconBtnSz),
+            "", icons::kSvgFilmstrip, false, false, true, m_snap.filmstrip_open && m_snap.can_navigate,
+            !m_snap.can_navigate, kBotFilmstrip
+        });
+        m_btns.push_back(Btn{
+            ktui::Rect::from_xywh(cx0 + (kIconBtnSz + 6.0f) * 2.0f, y, kIconBtnSz, kIconBtnSz),
             "", icons::kSvgZoomFit, false, false, false, false, !m_snap.has_image, kBotFit
         });
     }
@@ -581,6 +607,7 @@ void RenderPhotoBottomBar::trigger(int id, const ktui::Rect& rect) {
         case kBotPrevPage:   if (m_actions.on_prev_page) m_actions.on_prev_page(); break;
         case kBotNextPage:   if (m_actions.on_next_page) m_actions.on_next_page(); break;
         case kBotInfo:       if (m_actions.on_toggle_info) m_actions.on_toggle_info(!m_snap.info_open); break;
+        case kBotFilmstrip:  if (m_actions.on_toggle_filmstrip) m_actions.on_toggle_filmstrip(!m_snap.filmstrip_open); break;
         case kBotFit:        if (m_actions.on_zoom_fit) m_actions.on_zoom_fit(); break;
         case kBotActual:     if (m_actions.on_zoom_set_percent) m_actions.on_zoom_set_percent(100.0f); break;
         case kBotZoomPill:   open_zoom_menu(rect); break;

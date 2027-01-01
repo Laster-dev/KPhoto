@@ -12,6 +12,8 @@ namespace kphoto {
 
 struct ChromeActions {
     std::function<void()> on_open;
+    std::function<void(const std::string&)> on_open_recent;
+    std::function<void()> on_clear_recent;
     std::function<void()> on_prev;
     std::function<void()> on_next;
     std::function<void()> on_prev_page;
@@ -25,6 +27,7 @@ struct ChromeActions {
     std::function<void()> on_flip_horizontal;
     std::function<void()> on_flip_vertical;
     std::function<void(bool)> on_toggle_info;
+    std::function<void(bool)> on_toggle_filmstrip;
     std::function<void(bool)> on_toggle_fullscreen;
     std::function<void()> on_toggle_slideshow;
     std::function<void()> on_save_as;
@@ -47,11 +50,13 @@ struct ChromeSnapshot {
     bool can_rotate{false};
     bool is_multipage{false};
     bool info_open{false};
+    bool filmstrip_open{true};
     bool is_fullscreen{false};
     bool slideshow_active{false};
     bool in_settings{false};
     bool is_dark{true};
     bool always_on_top{false};
+    std::vector<std::string> recent_files;
 };
 
 // ==================== Windows 11 Photos-Style Sleek Top Bar ====================

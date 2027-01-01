@@ -106,6 +106,13 @@ public:
     }
     [[nodiscard]] size_t count() const noexcept { return m_files.size(); }
     [[nodiscard]] int current_index() const noexcept { return m_index; }
+    [[nodiscard]] const std::vector<std::string>& files() const noexcept { return m_files; }
+
+    std::string jump_to(int index) {
+        if (m_files.empty()) return {};
+        m_index = std::clamp(index, 0, static_cast<int>(m_files.size()) - 1);
+        return m_files[static_cast<size_t>(m_index)];
+    }
 
     [[nodiscard]] std::string peek(int delta) const {
         if (m_files.size() <= 1 || m_index < 0) return {};

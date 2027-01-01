@@ -26,6 +26,9 @@ struct ChromeActions {
     std::function<void()> on_reveal_in_explorer;
     std::function<void()> on_toggle_theme;
     std::function<void(bool)> on_toggle_always_on_top;
+    std::function<void()> on_minimize;
+    std::function<void()> on_maximize_toggle;
+    std::function<void()> on_close;
 };
 
 struct ChromeSnapshot {
@@ -38,6 +41,7 @@ struct ChromeSnapshot {
     bool can_rotate{false};
     bool info_open{false};
     bool is_fullscreen{false};
+    bool is_maximized{false};
     bool is_dark{true};
     bool always_on_top{false};
 };
@@ -52,6 +56,9 @@ public:
     ~RenderPhotoTopBar() override { m_popup.close(); }
 
     void update(const ChromeSnapshot& snap);
+
+    // Returns true if the given point in top-bar coordinates hits an interactive button (not draggable caption)
+    [[nodiscard]] bool is_interactive_at(ktui::PointF p) const noexcept;
 
     void perform_layout() override;
     void paint(ktui::PaintContext& ctx) override;
@@ -90,6 +97,9 @@ public:
     ~RenderPhotoBottomBar() override { m_popup.close(); }
 
     void update(const ChromeSnapshot& snap);
+
+    // Returns true if the given point in top-bar coordinates hits an interactive button (not draggable caption)
+    [[nodiscard]] bool is_interactive_at(ktui::PointF p) const noexcept;
 
     void perform_layout() override;
     void paint(ktui::PaintContext& ctx) override;

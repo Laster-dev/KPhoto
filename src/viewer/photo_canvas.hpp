@@ -24,6 +24,7 @@ public:
     void zoom_out();
     void zoom_fit();
     void zoom_actual_size();
+    void zoom_set_percent(float pct);
     void rotate_90(bool clockwise);
 
     [[nodiscard]] float current_zoom_percent() const noexcept;

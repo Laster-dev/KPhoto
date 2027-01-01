@@ -1,9 +1,9 @@
 #include "app/folder_navigator.hpp"
 #include "codec/codec_registry.hpp"
-#include "command_bar.hpp"
 #include "icons.hpp"
 #include "kernetile.hpp"
 #include "viewer/photo_canvas.hpp"
+#include "viewer/photo_chrome.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -112,43 +112,39 @@ int main(int argc, char** argv) {
     ktui::WindowDesc desc;
     desc.title = "KPhoto";
     desc.size = {1120.0f, 720.0f};
-    desc.min_size = {640.0f, 420.0f};
+    desc.min_size = {600.0f, 400.0f};
 
     auto win = app.create_window(desc);
     if (!win) return 1;
 
     win->set_backdrop(ktui::WindowBackdrop::Mica);
-    win->titlebar().set_height(42.0f);
+    win->titlebar().set_height(38.0f);
     win->titlebar().set_icon_painter([](ktui::PaintContext& ctx, ktui::Rect r) {
         ktui::SvgEngine::draw_svg_xml_color(ctx, kphoto::icons::kSvgAppBrand, r, 1.0f);
     });
 
     kphoto::CodecRegistry codecs;
     kphoto::FolderNavigator navigator;
-    kphoto::CommandBarState cmd_state;
+    kphoto::ChromeSnapshot snap{};
+    ktui::State<bool> info_panel_open{false};
     ktui::State<std::string> info_body{"打开图片后，此处将显示格式、分辨率、文件大小及 EXIF 拍摄参数。"};
 
     auto canvas = std::make_shared<kphoto::RenderPhotoCanvas>();
+    std::shared_ptr<kphoto::RenderPhotoTopBar> top_bar;
+    std::shared_ptr<kphoto::RenderPhotoBottomBar> bottom_bar;
     std::string current_path;
 
-    auto update_summary = [&](float zoom_pct) {
-        const auto& img = canvas->image();
-        if (!img || !img->ok()) {
-            cmd_state.summary_text.set("尚未打开图片");
-            cmd_state.notify_changed();
-            return;
-        }
-        char zbuf[32];
+    auto sync_chrome = [&]() {
+        if (top_bar) top_bar->update(snap);
+        if (bottom_bar) bottom_bar->update(snap);
+        win->request_redraw();
+    };
+
+    auto update_zoom_readout = [&](float zoom_pct) {
+        char zbuf[24];
         std::snprintf(zbuf, sizeof(zbuf), "%.0f%%", std::round(zoom_pct));
-        std::string s = img->file_name;
-        if (navigator.count() > 1) {
-            s += " (" + std::to_string(navigator.current_index() + 1) + "/" + std::to_string(navigator.count()) + ")";
-        }
-        char dbuf[48];
-        std::snprintf(dbuf, sizeof(dbuf), " · %u×%u · %s", img->original_width, img->original_height, zbuf);
-        s += dbuf;
-        cmd_state.summary_text.set(std::move(s));
-        cmd_state.notify_changed();
+        snap.zoom_text = zbuf;
+        sync_chrome();
     };
 
     auto open_image_file = [&](const std::string& path, bool rescan_folder) {
@@ -161,12 +157,24 @@ int main(int argc, char** argv) {
         canvas->set_image(decoded);
 
         const bool ok = decoded->ok();
-        cmd_state.has_image.set(ok);
-        cmd_state.can_navigate.set(navigator.count() > 1);
-        cmd_state.can_rotate.set(ok && !decoded->is_svg);
+        snap.has_image = ok;
+        snap.can_navigate = (navigator.count() > 1);
+        snap.can_rotate = (ok && !decoded->is_svg);
+        snap.file_name = decoded->file_name.empty() ? "KPhoto" : decoded->file_name;
+        if (ok) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
+            snap.dimensions_text = dbuf;
+        } else {
+            snap.dimensions_text.clear();
+        }
+        if (navigator.count() > 1) {
+            snap.index_text = std::to_string(navigator.current_index() + 1) + " / " + std::to_string(navigator.count());
+        } else {
+            snap.index_text.clear();
+        }
         info_body.set(build_info_text(*decoded));
-        update_summary(canvas->current_zoom_percent());
-        win->request_redraw();
+        update_zoom_readout(canvas->current_zoom_percent());
     };
 
     auto trigger_open_dialog = [&]() {
@@ -182,67 +190,81 @@ int main(int argc, char** argv) {
     };
 
     canvas->set_on_zoom_changed([&](float z) {
-        update_summary(z);
+        update_zoom_readout(z);
     });
     canvas->set_on_open_requested(trigger_open_dialog);
 
-    kphoto::CommandBarActions cmd_actions;
-    cmd_actions.on_open = trigger_open_dialog;
-    cmd_actions.on_prev = [&]() {
+    kphoto::ChromeActions actions;
+    actions.on_open = trigger_open_dialog;
+    actions.on_prev = [&]() {
         if (navigator.has_prev()) open_image_file(navigator.step(-1), false);
     };
-    cmd_actions.on_next = [&]() {
+    actions.on_next = [&]() {
         if (navigator.has_next()) open_image_file(navigator.step(1), false);
     };
-    cmd_actions.on_zoom_out = [&]() { canvas->zoom_out(); };
-    cmd_actions.on_zoom_in = [&]() { canvas->zoom_in(); };
-    cmd_actions.on_zoom_fit = [&]() { canvas->zoom_fit(); };
-    cmd_actions.on_rotate_left = [&]() {
+    actions.on_zoom_out = [&]() { canvas->zoom_out(); };
+    actions.on_zoom_in = [&]() { canvas->zoom_in(); };
+    actions.on_zoom_fit = [&]() { canvas->zoom_fit(); };
+    actions.on_zoom_set_percent = [&](float pct) { canvas->zoom_set_percent(pct); };
+    actions.on_rotate_left = [&]() {
         canvas->rotate_90(false);
-        if (canvas->image()) info_body.set(build_info_text(*canvas->image()));
-    };
-    cmd_actions.on_rotate_right = [&]() {
-        canvas->rotate_90(true);
-        if (canvas->image()) info_body.set(build_info_text(*canvas->image()));
-    };
-    cmd_actions.on_toggle_info = [&](bool on) {
-        cmd_state.info_panel_open.set(on);
-        cmd_state.notify_changed();
-    };
-    cmd_actions.on_toggle_fullscreen = [&](bool on) {
-        cmd_state.is_fullscreen.set(on);
-        if (on) win->maximize();
-        else win->restore();
-        cmd_state.notify_changed();
-    };
-    cmd_actions.on_copy_path = [&]() {
-        if (!current_path.empty()) {
-            ktui::Clipboard::set_text(current_path);
+        if (canvas->image() && canvas->image()->ok()) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u", canvas->image()->original_width, canvas->image()->original_height);
+            snap.dimensions_text = dbuf;
+            info_body.set(build_info_text(*canvas->image()));
+            sync_chrome();
         }
     };
-    cmd_actions.on_reveal_in_explorer = [&]() {
+    actions.on_rotate_right = [&]() {
+        canvas->rotate_90(true);
+        if (canvas->image() && canvas->image()->ok()) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u", canvas->image()->original_width, canvas->image()->original_height);
+            snap.dimensions_text = dbuf;
+            info_body.set(build_info_text(*canvas->image()));
+            sync_chrome();
+        }
+    };
+    actions.on_toggle_info = [&](bool on) {
+        snap.info_open = on;
+        info_panel_open.set(on);
+        sync_chrome();
+    };
+    actions.on_toggle_fullscreen = [&](bool on) {
+        snap.is_fullscreen = on;
+        if (on) win->maximize();
+        else win->restore();
+        sync_chrome();
+    };
+    actions.on_copy_path = [&]() {
+        if (!current_path.empty()) ktui::Clipboard::set_text(current_path);
+    };
+    actions.on_reveal_in_explorer = [&]() {
         reveal_file_in_os(current_path);
     };
-    cmd_actions.on_toggle_theme = [&]() {
-        const bool next_dark = !cmd_state.is_dark.get();
-        cmd_state.is_dark.set(next_dark);
-        app.set_theme(next_dark ? ktui::Theme::dark() : ktui::Theme::light());
-        cmd_state.notify_changed();
+    actions.on_toggle_theme = [&]() {
+        snap.is_dark = !snap.is_dark;
+        app.set_theme(snap.is_dark ? ktui::Theme::dark() : ktui::Theme::light());
+        sync_chrome();
     };
-    cmd_actions.on_toggle_always_on_top = [&](bool on) {
-        cmd_state.always_on_top.set(on);
+    actions.on_toggle_always_on_top = [&](bool on) {
+        snap.always_on_top = on;
         win->set_always_on_top(on);
-        cmd_state.notify_changed();
+        sync_chrome();
     };
 
-    // Drag & drop support
+    top_bar = std::make_shared<kphoto::RenderPhotoTopBar>(actions);
+    bottom_bar = std::make_shared<kphoto::RenderPhotoBottomBar>(actions);
+    top_bar->update(snap);
+    bottom_bar->update(snap);
+
     win->on_files_dropped([&](const std::vector<std::string>& files, ktui::PointF) {
         if (!files.empty()) {
             open_image_file(files.front(), true);
         }
     });
 
-    // Global keyboard shortcuts
     auto& fm = win->focus_manager();
     fm.register_shortcut({ktui::LogicalKey::arrow_left}, [&]() {
         if (navigator.has_prev()) { open_image_file(navigator.step(-1), false); return true; }
@@ -257,75 +279,78 @@ int main(int argc, char** argv) {
         return true;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('l'), true}, [&]() {
-        if (cmd_state.can_rotate.get()) { cmd_actions.on_rotate_left(); return true; }
+        if (snap.can_rotate) { actions.on_rotate_left(); return true; }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('r'), true}, [&]() {
-        if (cmd_state.can_rotate.get()) { cmd_actions.on_rotate_right(); return true; }
+        if (snap.can_rotate) { actions.on_rotate_right(); return true; }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('0')}, [&]() {
-        if (cmd_state.has_image.get()) { canvas->zoom_fit(); return true; }
+        if (snap.has_image) { canvas->zoom_fit(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('1')}, [&]() {
+        if (snap.has_image) { canvas->zoom_set_percent(100.0f); return true; }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('i')}, [&]() {
-        cmd_actions.on_toggle_info(!cmd_state.info_panel_open.get());
+        actions.on_toggle_info(!snap.info_open);
         return true;
     });
     fm.register_shortcut({ktui::LogicalKey::f11}, [&]() {
-        cmd_actions.on_toggle_fullscreen(!cmd_state.is_fullscreen.get());
+        actions.on_toggle_fullscreen(!snap.is_fullscreen);
         return true;
     });
 
     auto info_panel = ktui::Visibility {
         ktui::Box {
-            ktui::ScrollView {
-                ktui::VStack {
-                    ktui::Text("图片信息")
-                        .font_size(15.0f)
-                        .font_weight(ktui::FontWeight::SemiBold),
-                    ktui::Text(info_body.get())
-                        .font_size(12.5f)
-                        .color(ktui::ThemeContext::current().colors.text_secondary)
-                        .bind(&ktui::RenderText::set_text, info_body)
+            ktui::Box {
+                ktui::ScrollView {
+                    ktui::VStack {
+                        ktui::Text("图片信息")
+                            .font_size(15.0f)
+                            .font_weight(ktui::FontWeight::SemiBold),
+                        ktui::Text(info_body.get())
+                            .font_size(12.5f)
+                            .color(ktui::ThemeContext::current().colors.text_secondary)
+                            .bind(&ktui::RenderText::set_text, info_body)
+                    }
+                    .align_items(ktui::AlignItems::Stretch)
+                    .spacing(10.0f)
                 }
-                .align_items(ktui::AlignItems::Stretch)
-                .spacing(10.0f)
             }
+            .theme_card(true)
+            .corner_radius(8.0f)
+            .padding(16.0f)
+            .width(268.0f)
         }
-        .theme_card(true)
-        .corner_radius(8.0f)
-        .padding(16.0f)
-        .width(270.0f)
+        .padding(4.0f, 12.0f, 8.0f, 0.0f)
     }
     .visible(false)
-    .bind(&ktui::RenderVisibility::set_visible, cmd_state.info_panel_open);
+    .bind(&ktui::RenderVisibility::set_visible, info_panel_open);
 
-    ktui::WidgetPtr canvas_widget = std::make_shared<kphoto::PhotoCanvasWidget>(canvas);
+    ktui::WidgetPtr top_bar_w = std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoTopBar>>(top_bar);
+    ktui::WidgetPtr canvas_w = std::make_shared<kphoto::PhotoCanvasWidget>(canvas);
+    ktui::WidgetPtr bottom_bar_w = std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoBottomBar>>(bottom_bar);
 
     win->set_content(
         ktui::VStack {
-            ktui::Box {
-                kphoto::build_command_bar(cmd_state, cmd_actions)
-            }
-            .padding(4.0f, 12.0f, 4.0f, 12.0f),
+            std::move(top_bar_w),
             ktui::Expanded {
-                ktui::Box {
-                    ktui::HStack {
-                        ktui::Expanded { std::move(canvas_widget) },
-                        std::move(info_panel)
-                    }
-                    .align_items(ktui::AlignItems::Stretch)
-                    .spacing(12.0f)
+                ktui::HStack {
+                    ktui::Expanded { std::move(canvas_w) },
+                    std::move(info_panel)
                 }
-                .padding(8.0f, 12.0f, 12.0f, 12.0f)
-            }
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(0.0f)
+            },
+            std::move(bottom_bar_w)
         }
         .align_items(ktui::AlignItems::Stretch)
         .spacing(0.0f)
     );
 
-    // Lightweight animated-image (GIF / WebP) redraw ticker (sleeps completely idle for static images)
     std::atomic<bool> stop_ticker{false};
     std::thread anim_ticker([&]() {
         while (!stop_ticker.load(std::memory_order_relaxed)) {

@@ -130,6 +130,7 @@ set(KPHOTO_SOURCES
     src/codec/exif_parser.cpp
     src/codec/codec_registry.cpp
     src/viewer/photo_canvas.cpp
+    src/viewer/photo_chrome.cpp
 )
 if (WIN32)
     list(APPEND KPHOTO_SOURCES resources/kphoto.rc)

@@ -116,13 +116,13 @@ void RenderPhotoCanvas::zoom_fit() {
 }
 
 void RenderPhotoCanvas::zoom_actual_size() {
+    zoom_set_percent(100.0f);
+}
+
+void RenderPhotoCanvas::zoom_set_percent(float pct) {
     if (!m_image || !m_image->ok()) return;
-    m_fit_mode = false;
-    m_scale = 1.0f;
-    m_pan = {0.0f, 0.0f};
-    clamp_pan();
-    mark_needs_paint();
-    notify_zoom();
+    const ktui::Vec2 sz = size();
+    zoom_at_point(pct / 100.0f, {sz.x * 0.5f, sz.y * 0.5f});
 }
 
 void RenderPhotoCanvas::rotate_90(bool clockwise) {
@@ -166,17 +166,8 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
     const ktui::Vec2 sz = size();
     const ktui::Rect bounds = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
 
-    // Subtle canvas surface
-    const ktui::Color bg = theme.is_dark
-        ? ktui::Color{0.08f, 0.085f, 0.10f, 0.42f}
-        : ktui::Color{0.94f, 0.95f, 0.97f, 0.65f};
-    const ktui::Color border = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.06f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
-    ctx.draw_rect(bounds, bg, 8.0f, 0.0f);
-    ctx.draw_rect(bounds, border, 8.0f, 1.0f);
-
-    ctx.push_clip(bounds, 8.0f);
+    // Borderless full-bleed canvas over Mica backdrop (matching Windows 11 Photos)
+    ctx.push_clip(bounds, 0.0f);
 
     if (!m_image) {
         const std::string title = "KPhoto";

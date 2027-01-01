@@ -1,0 +1,135 @@
+#pragma once
+
+#include "icons.hpp"
+#include "kernetile.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace kphoto {
+
+struct ChromeActions {
+    std::function<void()> on_open;
+    std::function<void()> on_prev;
+    std::function<void()> on_next;
+    std::function<void()> on_zoom_out;
+    std::function<void()> on_zoom_in;
+    std::function<void()> on_zoom_fit;
+    std::function<void(float)> on_zoom_set_percent; // e.g. 25, 50, 100, 200, 400
+    std::function<void()> on_rotate_left;
+    std::function<void()> on_rotate_right;
+    std::function<void(bool)> on_toggle_info;
+    std::function<void(bool)> on_toggle_fullscreen;
+    std::function<void()> on_copy_path;
+    std::function<void()> on_reveal_in_explorer;
+    std::function<void()> on_toggle_theme;
+    std::function<void(bool)> on_toggle_always_on_top;
+};
+
+struct ChromeSnapshot {
+    std::string file_name{"KPhoto"};
+    std::string dimensions_text;   // e.g. "1920 × 1080"
+    std::string index_text;        // e.g. "3 / 18"
+    std::string zoom_text{"100%"};
+    bool has_image{false};
+    bool can_navigate{false};
+    bool can_rotate{false};
+    bool info_open{false};
+    bool is_fullscreen{false};
+    bool is_dark{true};
+    bool always_on_top{false};
+};
+
+// ==================== Windows 11 Photos-Style Sleek Top Bar ====================
+// Left:  [Open pill button] [Rotate CW] [Rotate CCW] [...]
+// Center: filename (e.g. 9059.png)
+// Right: compact index badge (when folder has multiple images)
+class RenderPhotoTopBar final : public ktui::RenderBox {
+public:
+    explicit RenderPhotoTopBar(ChromeActions actions);
+    ~RenderPhotoTopBar() override { m_popup.close(); }
+
+    void update(const ChromeSnapshot& snap);
+
+    void perform_layout() override;
+    void paint(ktui::PaintContext& ctx) override;
+    ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override;
+
+private:
+    struct Btn {
+        ktui::Rect rect{};
+        std::string label;
+        const char* svg{nullptr};
+        bool primary_pill{false};
+        bool disabled{false};
+        int id{0};
+    };
+
+    void rebuild_layout();
+    int hit_test(ktui::PointF p) const noexcept;
+    void trigger(int id, const ktui::Rect& rect);
+    void open_more_menu(const ktui::Rect& anchor_rect);
+
+    ChromeActions m_actions;
+    ChromeSnapshot m_snap;
+    std::vector<Btn> m_btns;
+    int m_hovered{-1};
+    int m_pressed{-1};
+    ktui::PopupHandle m_popup;
+};
+
+// ==================== Windows 11 Photos-Style Bottom Status & Zoom Bar ====================
+// Left:   [<] [>] [dimensions e.g. 800 × 450]
+// Center: [i Info] [Fit]
+// Right:  [1:1] [100% v Zoom dropdown] [Fullscreen]
+class RenderPhotoBottomBar final : public ktui::RenderBox {
+public:
+    explicit RenderPhotoBottomBar(ChromeActions actions);
+    ~RenderPhotoBottomBar() override { m_popup.close(); }
+
+    void update(const ChromeSnapshot& snap);
+
+    void perform_layout() override;
+    void paint(ktui::PaintContext& ctx) override;
+    ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override;
+
+private:
+    struct Btn {
+        ktui::Rect rect{};
+        std::string label;
+        const char* svg{nullptr};
+        bool pill{false};
+        bool chevron{false};
+        bool toggle{false};
+        bool checked{false};
+        bool disabled{false};
+        int id{0};
+    };
+
+    void rebuild_layout();
+    int hit_test(ktui::PointF p) const noexcept;
+    void trigger(int id, const ktui::Rect& rect);
+    void open_zoom_menu(const ktui::Rect& anchor_rect);
+
+    ChromeActions m_actions;
+    ChromeSnapshot m_snap;
+    std::vector<Btn> m_btns;
+    float m_dims_x{16.0f};
+    int m_hovered{-1};
+    int m_pressed{-1};
+    ktui::PopupHandle m_popup;
+};
+
+template <typename RenderT>
+class SharedNodeWidget final : public ktui::Widget {
+public:
+    explicit SharedNodeWidget(std::shared_ptr<RenderT> node) : m_node(std::move(node)) {}
+    std::shared_ptr<ktui::RenderBox> create_render_node() override { return m_node; }
+    void update_render_node(std::shared_ptr<ktui::RenderBox>) override {}
+private:
+    std::shared_ptr<RenderT> m_node;
+};
+
+} // namespace kphoto

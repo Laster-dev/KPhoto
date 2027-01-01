@@ -115,6 +115,10 @@ bool PhotoFilmstrip::set_items(const std::vector<std::string>& files, int curren
     }
 
     m_files = std::move(trimmed);
+    // Keep old State objects alive until the old widget tree is detached in build_viewer_widget()
+    for (auto& st : m_thumb_states) {
+        m_retired_thumb_states.push_back(std::move(st));
+    }
     m_thumb_states.clear();
     m_thumb_states.reserve(m_files.size());
     for (size_t i = 0; i < m_files.size(); ++i) {
@@ -216,6 +220,8 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
     FilmstripPosition pos,
     ktui::State<bool>& revealed_state,
     ktui::State<bool>& handle_visible_state) {
+    // Old viewer subtree has already been detached before calling build_viewer_widget(), safe to free retired states
+    m_retired_thumb_states.clear();
     if (!available || mode == FilmstripMode::Hidden || m_files.size() <= 1) {
         return canvas_widget;
     }

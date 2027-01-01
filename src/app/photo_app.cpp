@@ -554,23 +554,25 @@ void PhotoApp::trigger_rename_dialog() {
             const std::string new_path = dir + next_name;
             if (!rename_file_utf8(m_current_path, new_path)) return;
 
-            m_current_path = new_path;
-            m_navigator.rename_current(new_path);
-            if (m_loader) m_loader->clear_preload_cache();
-            if (m_canvas->image()) {
-                m_canvas->image()->file_path = new_path;
-                m_canvas->image()->file_name = next_name;
-            }
-            m_snap.file_name = next_name;
-            if (m_navigator.count() > 1) {
-                m_snap.index_text = std::to_string(m_navigator.current_index() + 1) + " / " +
-                                    std::to_string(m_navigator.count());
-            }
-            add_recent_file(m_settings, new_path);
-            m_snap.recent_files = m_settings.recent_files;
-            const bool list_changed = m_filmstrip && m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
-            update_filmstrip_visibility(list_changed);
-            sync_chrome();
+            ktui::Application::post_task_if_alive([this, new_path, next_name]() {
+                m_current_path = new_path;
+                m_navigator.rename_current(new_path);
+                if (m_loader) m_loader->clear_preload_cache();
+                if (m_canvas && m_canvas->image()) {
+                    m_canvas->image()->file_path = new_path;
+                    m_canvas->image()->file_name = next_name;
+                }
+                m_snap.file_name = next_name;
+                if (m_navigator.count() > 1) {
+                    m_snap.index_text = std::to_string(m_navigator.current_index() + 1) + " / " +
+                                        std::to_string(m_navigator.count());
+                }
+                add_recent_file(m_settings, new_path);
+                m_snap.recent_files = m_settings.recent_files;
+                const bool list_changed = m_filmstrip && m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
+                update_filmstrip_visibility(list_changed);
+                sync_chrome();
+            });
         })
         .show(m_win.get());
 }

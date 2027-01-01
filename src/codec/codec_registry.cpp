@@ -518,11 +518,19 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
     if (bytes.size() >= 4 && std::memcmp(bytes.data(), "qoif", 4) == 0) {
         return ImageFormat::Qoi;
     }
-    if (bytes.size() >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x01 && bytes[3] == 0x00) {
-        return ImageFormat::Ico;
+    if (bytes.size() >= 6 && ext != "tga" &&
+        bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x01 && bytes[3] == 0x00) {
+        const uint16_t cnt = rd16le(bytes.data() + 4);
+        if (cnt > 0 && static_cast<size_t>(6u) + static_cast<size_t>(cnt) * 16u <= bytes.size()) {
+            return ImageFormat::Ico;
+        }
     }
-    if (bytes.size() >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x02 && bytes[3] == 0x00) {
-        return ImageFormat::Cur;
+    if (bytes.size() >= 6 && ext != "tga" &&
+        bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x02 && bytes[3] == 0x00) {
+        const uint16_t cnt = rd16le(bytes.data() + 4);
+        if (cnt > 0 && static_cast<size_t>(6u) + static_cast<size_t>(cnt) * 16u <= bytes.size()) {
+            return ImageFormat::Cur;
+        }
     }
     if (bytes.size() >= 4 && std::memcmp(bytes.data(), "8BPS", 4) == 0) {
         return ImageFormat::Psd;
@@ -800,6 +808,10 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
     }
 
     const std::string ext = extract_ext_lower(file_name);
+    if (ext == "hdr" && bytes.size() >= 4 && std::memcmp(bytes.data(), "ISc(", 4) == 0) {
+        out.error_message = "该 .hdr 文件为 InstallShield 安装包头，并非 Radiance HDR 图像";
+        return out;
+    }
     out.format = detect_image_format(bytes, ext);
     out.exif = parse_exif_from_image(bytes, out.format);
 

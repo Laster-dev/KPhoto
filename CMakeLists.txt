@@ -239,7 +239,7 @@ if (KPHOTO_ENABLE_TIFF)
     set(tiff-docs OFF CACHE BOOL "" FORCE)
     set(tiff-install OFF CACHE BOOL "" FORCE)
     set(cxx OFF CACHE BOOL "" FORCE)
-    set(ccitt OFF CACHE BOOL "" FORCE)
+    set(ccitt ON CACHE BOOL "" FORCE)
     set(thunder OFF CACHE BOOL "" FORCE)
     set(next OFF CACHE BOOL "" FORCE)
     set(logluv OFF CACHE BOOL "" FORCE)
@@ -648,6 +648,7 @@ endif()
 # ==================== KPhoto Executable ====================
 set(KPHOTO_SOURCES
     src/main.cpp
+    src/app/crash_handler.cpp
     src/app/file_assoc.cpp
     src/app/image_loader.cpp
     src/app/photo_app.cpp

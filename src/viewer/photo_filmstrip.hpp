@@ -75,6 +75,7 @@ private:
     std::vector<std::string> m_files;
     ktui::State<int> m_selected_idx{-1};
     std::vector<std::shared_ptr<ktui::State<std::shared_ptr<ktui::ImageBuffer>>>> m_thumb_states;
+    std::vector<std::shared_ptr<ktui::State<std::shared_ptr<ktui::ImageBuffer>>>> m_retired_thumb_states;
 
     std::mutex m_mtx;
     std::condition_variable m_cv;

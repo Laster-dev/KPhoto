@@ -742,6 +742,44 @@ void test_crop_image() {
     std::printf("[PASS] crop_image static & bounds clamping\n");
 }
 
+void test_tga_cur_disambiguation_and_fax4(const kphoto::CodecRegistry& codecs) {
+    // Uncompressed 32-bit TGA starts with 00 00 02 00 (same 4-byte prefix as Windows .cur!)
+    std::vector<uint8_t> tga(18 + 4 * 4 * 4, 0);
+    tga[2] = 2;   // Uncompressed true-color
+    tga[12] = 4;  // width = 4
+    tga[14] = 4;  // height = 4
+    tga[16] = 32; // 32 bpp
+    tga[17] = 8;  // 8-bit alpha
+    // Fill BGRA pixel (B=10, G=20, R=30, A=255)
+    for (size_t i = 0; i < 16; ++i) {
+        tga[18 + i * 4 + 0] = 10;
+        tga[18 + i * 4 + 1] = 20;
+        tga[18 + i * 4 + 2] = 30;
+        tga[18 + i * 4 + 3] = 255;
+    }
+    CHECK(kphoto::detect_image_format(tga, "tga") == kphoto::ImageFormat::Tga,
+          "32-bit uncompressed TGA not misclassified as CUR");
+    auto dec = codecs.decode_memory(tga, "HoverEnemy.tga");
+    CHECK(dec.ok() && dec.original_width == 4 && dec.original_height == 4,
+          "32-bit uncompressed TGA decoded cleanly");
+
+    // Verify InstallShield .hdr gives clear non-image diagnostic
+    const uint8_t isc_hdr[8] = {'I', 'S', 'c', '(', 0x34, 0x08, 0x00, 0x04};
+    auto hdr_dec = codecs.decode_memory(isc_hdr, "data1.hdr");
+    CHECK(!hdr_dec.ok() && hdr_dec.error_message.find("InstallShield") != std::string::npos,
+          "InstallShield .hdr reports clear non-image error");
+
+    // Verify real CCITT Fax4 TIFF if present in build tree
+    const char* fax4_path = "D:/KPhoto/build/release/_deps/libtiff-src/test/images/testfax4.tiff";
+    if (FILE* f = std::fopen(fax4_path, "rb")) {
+        std::fclose(f);
+        auto fax = codecs.decode_file(fax4_path);
+        CHECK(fax.ok() && fax.original_width > 0 && fax.original_height > 0,
+              "testfax4.tiff (CCITT Fax4) decoded cleanly");
+    }
+    std::printf("[PASS] TGA/CUR disambiguation, InstallShield .hdr check & CCITT Fax4 TIFF\n");
+}
+
 } // namespace
 
 int main() {
@@ -755,6 +793,7 @@ int main() {
     test_tga_pnm_hdr_psd_dds(codecs);
     test_flip_image();
     test_crop_image();
+    test_tga_cur_disambiguation_and_fax4(codecs);
     test_image_encoder_roundtrip(codecs);
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();

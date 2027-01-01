@@ -1,0 +1,76 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base-win-msvc-x64",
+      "hidden": true,
+      "generator": "Ninja",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
+      "toolset": {
+        "value": "host=x64",
+        "strategy": "external"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "win-msvc-debug",
+      "displayName": "Windows MSVC x64 Debug (Ninja)",
+      "inherits": "base-win-msvc-x64",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "KPHOTO_PURE_GDI": "OFF"
+      }
+    },
+    {
+      "name": "win-msvc-release",
+      "displayName": "Windows MSVC x64 Release (Ninja)",
+      "inherits": "base-win-msvc-x64",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "KPHOTO_PURE_GDI": "OFF"
+      }
+    },
+    {
+      "name": "win-msvc-pure-gdi-release",
+      "displayName": "Windows MSVC x64 Pure-GDI Release (Ninja)",
+      "inherits": "base-win-msvc-x64",
+      "binaryDir": "${sourceDir}/build/pure-gdi-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "KPHOTO_PURE_GDI": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win-msvc-debug",
+      "configurePreset": "win-msvc-debug"
+    },
+    {
+      "name": "win-msvc-release",
+      "configurePreset": "win-msvc-release"
+    },
+    {
+      "name": "win-msvc-pure-gdi-release",
+      "configurePreset": "win-msvc-pure-gdi-release"
+    }
+  ]
+}

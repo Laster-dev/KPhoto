@@ -43,7 +43,8 @@ MinSizeRel/
 
 # IDE & caches
 .vs/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .idea/
 .cache/
 *.log

@@ -30,5 +30,6 @@ int main() {
         }
     );
 
+    win->show();
     return app.run();
 }

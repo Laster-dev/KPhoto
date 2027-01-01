@@ -124,13 +124,16 @@ jobs:
             "-DCMAKE_AR=$ar",
             '-DCMAKE_C_COMPILER_LAUNCHER=sccache',
             '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache',
-            '-DCMAKE_C_FLAGS=--target=${{ matrix.clang_target }}',
-            '-DCMAKE_CXX_FLAGS=--target=${{ matrix.clang_target }}',
             "-DFETCHCONTENT_BASE_DIR=$deps",
             '-DKPHOTO_BUILD_TESTS=ON'
           )
           if ('${{ matrix.target }}' -eq 'windows-arm64') {
-            $cmakeArgs += @('-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_SYSTEM_PROCESSOR=ARM64')
+            $cmakeArgs += @(
+              '-DCMAKE_SYSTEM_NAME=Windows',
+              '-DCMAKE_SYSTEM_PROCESSOR=ARM64',
+              '-DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc',
+              '-DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc'
+            )
           }
           & cmake @cmakeArgs
 

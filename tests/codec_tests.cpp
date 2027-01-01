@@ -887,6 +887,159 @@ void test_fast_gif_codec(const kphoto::CodecRegistry& codecs) {
     std::printf("[PASS] KPhoto-GIF single-canvas streaming LZW decoder\n");
 }
 
+void test_svgz_pcx_wbmp_and_advanced_textures(const kphoto::CodecRegistry& codecs) {
+    // 1. SVGZ (gzip-compressed SVG)
+#if defined(KPHOTO_HAS_ZLIB)
+    {
+        const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 32\"><rect width=\"64\" height=\"32\" fill=\"#ff0000\"/></svg>";
+        z_stream zs{};
+        CHECK(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK,
+              "zlib gzip deflateInit2 succeeded");
+        std::vector<uint8_t> svgz(svg.size() + 64);
+        zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(svg.data()));
+        zs.avail_in = static_cast<uInt>(svg.size());
+        zs.next_out = svgz.data();
+        zs.avail_out = static_cast<uInt>(svgz.size());
+        CHECK(deflate(&zs, Z_FINISH) == Z_STREAM_END, "zlib gzip deflate succeeded");
+        svgz.resize(zs.total_out);
+        deflateEnd(&zs);
+
+        auto dec = codecs.decode_memory(svgz, "icon.svgz");
+        CHECK(dec.ok() && dec.is_svg && dec.original_width == 64 && dec.original_height == 32,
+              "SVGZ decompressed & parsed as 64x32 vector SVG");
+    }
+#endif
+
+    // 2. PCX (2x2 24-bit planar uncompressed)
+    {
+        std::vector<uint8_t> pcx(128 + 2 * 3 * 2, 0);
+        pcx[0] = 0x0A; // magic
+        pcx[1] = 5;    // version
+        pcx[2] = 0;    // uncompressed
+        pcx[3] = 8;    // bpp
+        pcx[8] = 1;    // xmax = 1 -> w = 2
+        pcx[10] = 1;   // ymax = 1 -> h = 2
+        pcx[65] = 3;   // 3 planes (RGB)
+        pcx[66] = 2;   // bytes_per_line = 2
+        // Row 0: R={200,10}, G={100,20}, B={50,30}
+        pcx[128 + 0] = 200; pcx[128 + 1] = 10;
+        pcx[128 + 2] = 100; pcx[128 + 3] = 20;
+        pcx[128 + 4] = 50;  pcx[128 + 5] = 30;
+        auto dec = codecs.decode_memory(pcx, "sample.pcx");
+        CHECK(dec.ok() && dec.format == kphoto::ImageFormat::Pcx && dec.original_width == 2 && dec.original_height == 2,
+              "PCX 24-bit planar decoded 2x2");
+        if (dec.ok()) {
+            CHECK(dec.buffer->pixels[0] == 200 && dec.buffer->pixels[1] == 100 && dec.buffer->pixels[2] == 50,
+                  "PCX pixel (0,0) RGB exact match");
+        }
+    }
+
+    // 3. WBMP (Type 0 monochrome 8x2)
+    {
+        const uint8_t wbmp[] = {
+            0x00, 0x00, // Type 0, fixed header 0
+            0x08, 0x02, // 8x2
+            0xAA,       // row 0: 10101010 (white, black, ...)
+            0x55        // row 1: 01010101 (black, white, ...)
+        };
+        auto dec = codecs.decode_memory(wbmp, "wap.wbmp");
+        CHECK(dec.ok() && dec.format == kphoto::ImageFormat::Wbmp && dec.original_width == 8 && dec.original_height == 2,
+              "WBMP monochrome decoded 8x2");
+        if (dec.ok()) {
+            CHECK(dec.buffer->pixels[0] == 255 && dec.buffer->pixels[4] == 0,
+                  "WBMP row 0 alternating white/black exact match");
+        }
+    }
+
+    // 4. DDS DX10 BC7 (Mode 6: 4x4 constant color block)
+    {
+        std::vector<uint8_t> dds(148 + 16, 0);
+        std::memcpy(dds.data(), "DDS ", 4);
+        dds[4] = 124; // header size
+        dds[12] = 4;  // height = 4
+        dds[16] = 4;  // width = 4
+        dds[80] = 0x04; // DDPF_FOURCC
+        std::memcpy(dds.data() + 84, "DX10", 4);
+        dds[128] = 98; // DXGI_FORMAT_BC7_UNORM
+        // BC7 Mode 6 block: bit 6 = 1 (0x40), endpoints R0=127,R1=127, G0=64,G1=64, B0=0,B1=0, A0=127,A1=127, P0=1,P1=1
+        auto set_bits = [](uint8_t blk[16], int pos, int count, uint32_t val) {
+            for (int i = 0; i < count; ++i) {
+                if ((val >> i) & 1u) blk[(pos + i) >> 3] |= static_cast<uint8_t>(1u << ((pos + i) & 7));
+            }
+        };
+        uint8_t* blk = dds.data() + 148;
+        set_bits(blk, 6, 1, 1);    // mode 6
+        set_bits(blk, 7, 7, 127);  // R0
+        set_bits(blk, 14, 7, 127); // R1
+        set_bits(blk, 21, 7, 64);  // G0
+        set_bits(blk, 28, 7, 64);  // G1
+        set_bits(blk, 35, 7, 0);   // B0
+        set_bits(blk, 42, 7, 0);   // B1
+        set_bits(blk, 49, 7, 127); // A0
+        set_bits(blk, 56, 7, 127); // A1
+        set_bits(blk, 63, 1, 1);   // P0
+        set_bits(blk, 64, 1, 1);   // P1
+        auto dec = codecs.decode_memory(dds, "bc7.dds");
+        CHECK(dec.ok() && dec.original_width == 4 && dec.original_height == 4, "DDS DX10 BC7 decoded 4x4");
+        if (dec.ok()) {
+            CHECK(dec.buffer->pixels[0] == 255 && dec.buffer->pixels[1] == 129 &&
+                  dec.buffer->pixels[2] == 1 && dec.buffer->pixels[3] == 255,
+                  "DDS BC7 mode 6 pixel exact match");
+        }
+    }
+
+    // 5. DDS DX10 BC6H UF16 (Mode 11: 1-subset 10-bit endpoints)
+    {
+        std::vector<uint8_t> dds(148 + 16, 0);
+        std::memcpy(dds.data(), "DDS ", 4);
+        dds[4] = 124; dds[12] = 4; dds[16] = 4; dds[80] = 0x04;
+        std::memcpy(dds.data() + 84, "DX10", 4);
+        dds[128] = 95; // DXGI_FORMAT_BC6H_UF16
+        uint8_t* blk = dds.data() + 148;
+        blk[0] = static_cast<uint8_t>(3u | (0x07u << 5)); // mode 11 + bright R0
+        blk[1] = 0x7F;
+        auto dec = codecs.decode_memory(dds, "bc6h.dds");
+        CHECK(dec.ok() && dec.original_width == 4 && dec.original_height == 4, "DDS DX10 BC6H UF16 decoded 4x4");
+        if (dec.ok()) {
+            CHECK(dec.buffer->pixels[0] > 0 && dec.buffer->pixels[3] == 255, "DDS BC6H tone-mapped HDR pixel valid");
+        }
+    }
+
+    // 6. KTX2 ASTC 4x4 (Void-extent constant color block: RGBA = 220, 120, 40, 255)
+    {
+        std::vector<uint8_t> ktx2(104 + 16, 0);
+        const uint8_t sig[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+        std::memcpy(ktx2.data(), sig, 12);
+        auto wr32le = [](uint8_t* p, uint32_t v) {
+            p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF;
+        };
+        wr32le(ktx2.data() + 12, 157); // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
+        wr32le(ktx2.data() + 20, 4);   // width
+        wr32le(ktx2.data() + 24, 4);   // height
+        wr32le(ktx2.data() + 40, 1);   // levelCount
+        wr32le(ktx2.data() + 80, 104); // level 0 byteOffset
+        wr32le(ktx2.data() + 88, 16);  // level 0 byteLength
+        wr32le(ktx2.data() + 96, 16);  // level 0 uncompressedByteLength
+        // ASTC void-extent block: bits[0..8] = 0x1FC
+        uint8_t* blk = ktx2.data() + 104;
+        blk[0] = 0xFC; blk[1] = 0xFD;
+        blk[8] = 0; blk[9] = 220;  // R = 220
+        blk[10] = 0; blk[11] = 120; // G = 120
+        blk[12] = 0; blk[13] = 40;  // B = 40
+        blk[14] = 0; blk[15] = 255; // A = 255
+
+        auto dec = codecs.decode_memory(ktx2, "tex.ktx2");
+        CHECK(dec.ok() && dec.format == kphoto::ImageFormat::Ktx2 && dec.original_width == 4 && dec.original_height == 4,
+              "KTX2 ASTC 4x4 decoded 4x4");
+        if (dec.ok()) {
+            CHECK(dec.buffer->pixels[0] == 220 && dec.buffer->pixels[1] == 120 &&
+                  dec.buffer->pixels[2] == 40 && dec.buffer->pixels[3] == 255,
+                  "KTX2 ASTC 4x4 void-extent RGBA exact match");
+        }
+    }
+    std::printf("[PASS] SVGZ, PCX, WBMP, DDS(BC6H/BC7) & KTX2(ASTC 4x4) codecs\n");
+}
+
 } // namespace
 
 int main() {
@@ -902,6 +1055,7 @@ int main() {
     test_crop_image();
     test_tga_cur_disambiguation_and_fax4(codecs);
     test_fast_gif_codec(codecs);
+    test_svgz_pcx_wbmp_and_advanced_textures(codecs);
     test_image_encoder_roundtrip(codecs);
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();

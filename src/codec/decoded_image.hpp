@@ -29,6 +29,9 @@ enum class ImageFormat : uint8_t {
     Hdr,
     Pnm,
     Dds,
+    Ktx2,
+    Pcx,
+    Wbmp,
     Svg,
     Tiff,
     RawPreview,
@@ -52,6 +55,9 @@ inline const char* image_format_name(ImageFormat fmt) noexcept {
         case ImageFormat::Hdr:        return "HDR";
         case ImageFormat::Pnm:        return "PNM";
         case ImageFormat::Dds:        return "DDS";
+        case ImageFormat::Ktx2:       return "KTX2";
+        case ImageFormat::Pcx:        return "PCX";
+        case ImageFormat::Wbmp:       return "WBMP";
         case ImageFormat::Svg:        return "SVG";
         case ImageFormat::Tiff:       return "TIFF";
         case ImageFormat::RawPreview: return "RAW (Preview)";

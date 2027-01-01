@@ -10,6 +10,7 @@ std::unique_ptr<IImageCodec> create_tga_codec();
 std::unique_ptr<IImageCodec> create_pnm_codec();
 std::unique_ptr<IImageCodec> create_hdr_codec();
 std::unique_ptr<IImageCodec> create_psd_codec();
-std::unique_ptr<IImageCodec> create_dds_codec();
+std::unique_ptr<IImageCodec> create_pcx_codec();
+std::unique_ptr<IImageCodec> create_wbmp_codec();
 
 } // namespace kphoto

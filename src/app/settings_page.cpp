@@ -406,7 +406,7 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                                 })
                         ),
                     ktui::SettingsCard("注册图片文件关联")
-                        .description("将全部 39 种支持的图片格式（JPEG/JFIF/PNG/APNG/WebP/HEIC/AVIF/TIFF/GIF/BMP/SVG/ICO/PSD/HDR/TGA/DDS/PNM/QOI 与相机 RAW）注册到当前用户配置")
+                        .description("将全部 43 种支持的图片与纹理格式（JPEG/PNG/APNG/WebP/HEIC/AVIF/TIFF/GIF/BMP/SVG/SVGZ/ICO/PSD/HDR/TGA/DDS/KTX2/PCX/WBMP/PNM/QOI 与相机 RAW）注册到当前用户配置")
                         .child(
                             ktui::Button("注册关联")
                                 .variant(ktui::ButtonVariant::Accent)
@@ -529,7 +529,7 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                             .font_size(15.5f)
                             .font_weight(ktui::FontWeight::SemiBold),
                         make_info_row("渲染模式", render_mode_text),
-                        make_info_row("内置解码器", "JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF(多页) / PSD / HDR / TGA / DDS / PNM / QOI / ICO / SVG / RAW 与 skcms ICC"),
+                        make_info_row("内置解码器", "JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF(多页) / PSD / HDR / TGA / DDS(BC1–BC7) / KTX2(ASTC/BCn) / PCX / WBMP / PNM / QOI / ICO / SVG / SVGZ / RAW 与 skcms ICC"),
                         make_info_row("界面与渲染框架", "KerneTile & KTUI（Fluent 2 / Mica）"),
                         make_info_row("配置文件路径", state.config_path.empty() ? default_settings_config_path() : state.config_path)
                     }

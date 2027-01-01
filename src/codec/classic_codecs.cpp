@@ -20,13 +20,6 @@ uint16_t rd16le(const uint8_t* p) noexcept {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
 }
 
-uint32_t rd32le(const uint8_t* p) noexcept {
-    return static_cast<uint32_t>(p[0]) |
-           (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) |
-           (static_cast<uint32_t>(p[3]) << 24);
-}
-
 uint16_t rd16be(const uint8_t* p) noexcept {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
 }
@@ -726,182 +719,151 @@ public:
     }
 };
 
-// ==================== 5. DDS Codec (Uncompressed RGBA/BGRA + BC1/DXT1, BC2/DXT3, BC3/DXT5) ====================
-void rgb565_to_rgb8(uint16_t c, uint8_t out[3]) noexcept {
-    out[0] = static_cast<uint8_t>((((c >> 11) & 0x1Fu) * 527u + 23u) >> 6);
-    out[1] = static_cast<uint8_t>((((c >> 5) & 0x3Fu) * 259u + 33u) >> 6);
-    out[2] = static_cast<uint8_t>(((c & 0x1Fu) * 527u + 23u) >> 6);
-}
-
-void decode_bc_color_block(const uint8_t* blk, uint8_t rgba_block[16][4], bool bc1_alpha) noexcept {
-    const uint16_t c0 = rd16le(blk);
-    const uint16_t c1 = rd16le(blk + 2);
-    uint8_t pal[4][4]{};
-    rgb565_to_rgb8(c0, pal[0]); pal[0][3] = 255;
-    rgb565_to_rgb8(c1, pal[1]); pal[1][3] = 255;
-
-    if (!bc1_alpha || c0 > c1) {
-        for (int i = 0; i < 3; ++i) {
-            pal[2][i] = static_cast<uint8_t>((2 * pal[0][i] + pal[1][i] + 1) / 3);
-            pal[3][i] = static_cast<uint8_t>((pal[0][i] + 2 * pal[1][i] + 1) / 3);
-        }
-        pal[2][3] = 255;
-        pal[3][3] = 255;
-    } else {
-        for (int i = 0; i < 3; ++i) {
-            pal[2][i] = static_cast<uint8_t>((pal[0][i] + pal[1][i]) / 2);
-            pal[3][i] = 0;
-        }
-        pal[2][3] = 255;
-        pal[3][3] = 0;
-    }
-
-    const uint32_t bits = rd32le(blk + 4);
-    for (int i = 0; i < 16; ++i) {
-        const uint32_t idx = (bits >> (i * 2)) & 3u;
-        std::memcpy(rgba_block[i], pal[idx], 4);
-    }
-}
-
-void decode_bc3_alpha_block(const uint8_t* blk, uint8_t rgba_block[16][4]) noexcept {
-    uint8_t a[8];
-    a[0] = blk[0];
-    a[1] = blk[1];
-    if (a[0] > a[1]) {
-        for (int i = 1; i <= 6; ++i) a[i + 1] = static_cast<uint8_t>(((7 - i) * a[0] + i * a[1] + 3) / 7);
-    } else {
-        for (int i = 1; i <= 4; ++i) a[i + 1] = static_cast<uint8_t>(((5 - i) * a[0] + i * a[1] + 2) / 5);
-        a[6] = 0;
-        a[7] = 255;
-    }
-    uint64_t bits = 0;
-    for (int i = 0; i < 6; ++i) {
-        bits |= static_cast<uint64_t>(blk[2 + i]) << (i * 8);
-    }
-    for (int i = 0; i < 16; ++i) {
-        rgba_block[i][3] = a[(bits >> (i * 3)) & 7u];
-    }
-}
-
-class DdsCodec final : public IImageCodec {
+// ==================== 5. PCX Codec (1/4/8/24/32-bit RLE & Uncompressed) ====================
+class PcxCodec final : public IImageCodec {
 public:
-    const char* name() const noexcept override { return "KPhoto-DDS"; }
+    const char* name() const noexcept override { return "KPhoto-PCX"; }
 
     bool supports(ImageFormat fmt, std::span<const uint8_t>) const noexcept override {
-        return fmt == ImageFormat::Dds;
+        return fmt == ImageFormat::Pcx;
     }
 
     bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
-        if (bytes.size() < 128 || std::memcmp(bytes.data(), "DDS ", 4) != 0) {
-            out.error_message = "无效的 DDS 文件头";
+        if (bytes.size() < 128 || bytes[0] != 0x0Au) {
+            out.error_message = "无效的 PCX 文件头";
             return false;
         }
-        const uint32_t hdr_sz = rd32le(bytes.data() + 4);
-        const uint32_t h = rd32le(bytes.data() + 12);
-        const uint32_t w = rd32le(bytes.data() + 16);
-        if (hdr_sz != 124 || w == 0 || h == 0 || static_cast<uint64_t>(w) * h > kMaxPixels) {
-            out.error_message = "DDS 头信息或尺寸无效";
-            return false;
-        }
+        const uint8_t encoding = bytes[2];
+        const uint8_t bpp = bytes[3];
+        const uint16_t xmin = rd16le(bytes.data() + 4);
+        const uint16_t ymin = rd16le(bytes.data() + 6);
+        const uint16_t xmax = rd16le(bytes.data() + 8);
+        const uint16_t ymax = rd16le(bytes.data() + 10);
+        const uint8_t num_planes = bytes[65];
+        const uint16_t bytes_per_line = rd16le(bytes.data() + 66);
 
-        const uint32_t pf_flags = rd32le(bytes.data() + 80);
-        const uint8_t* fourcc = bytes.data() + 84;
-        const uint32_t rgb_bit_count = rd32le(bytes.data() + 88);
-        const uint32_t r_mask = rd32le(bytes.data() + 92);
-        const uint32_t g_mask = rd32le(bytes.data() + 96);
-        const uint32_t b_mask = rd32le(bytes.data() + 100);
-        const uint32_t a_mask = rd32le(bytes.data() + 104);
-
-        size_t data_off = 128;
-        enum class DdsKind { Unknown, UncompRGBA, UncompBGRA, UncompRGB, UncompBGR, BC1, BC2, BC3 };
-        DdsKind kind = DdsKind::Unknown;
-
-        if (pf_flags & 0x4u) { // DDPF_FOURCC
-            if (std::memcmp(fourcc, "DXT1", 4) == 0) kind = DdsKind::BC1;
-            else if (std::memcmp(fourcc, "DXT3", 4) == 0) kind = DdsKind::BC2;
-            else if (std::memcmp(fourcc, "DXT5", 4) == 0) kind = DdsKind::BC3;
-            else if (std::memcmp(fourcc, "DX10", 4) == 0 && bytes.size() >= 148) {
-                const uint32_t dxgi = rd32le(bytes.data() + 128);
-                data_off = 148;
-                if (dxgi == 71 || dxgi == 72) kind = DdsKind::BC1;
-                else if (dxgi == 74 || dxgi == 75) kind = DdsKind::BC2;
-                else if (dxgi == 77 || dxgi == 78) kind = DdsKind::BC3;
-                else if (dxgi == 28 || dxgi == 29) kind = DdsKind::UncompRGBA;
-                else if (dxgi == 87 || dxgi == 91) kind = DdsKind::UncompBGRA;
-            }
-        } else if (pf_flags & 0x40u) { // DDPF_RGB
-            if (rgb_bit_count == 32) {
-                kind = (r_mask == 0x00FF0000u && g_mask == 0x0000FF00u && b_mask == 0x000000FFu)
-                    ? DdsKind::UncompBGRA
-                    : DdsKind::UncompRGBA;
-            } else if (rgb_bit_count == 24) {
-                kind = (r_mask == 0x00FF0000u) ? DdsKind::UncompBGR : DdsKind::UncompRGB;
-            }
-        }
-
-        if (kind == DdsKind::Unknown) {
-            out.error_message = "暂不支持该 DDS 像素格式（支持未压缩 RGB/RGBA 与 BC1/BC2/BC3）";
+        if (xmax < xmin || ymax < ymin || bytes_per_line == 0 ||
+            (encoding != 0 && encoding != 1) ||
+            (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8) ||
+            (num_planes != 1 && num_planes != 3 && num_planes != 4)) {
+            out.error_message = "不支持的 PCX 格式参数";
             return false;
         }
 
-        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
-        if (kind == DdsKind::UncompRGBA || kind == DdsKind::UncompBGRA ||
-            kind == DdsKind::UncompRGB || kind == DdsKind::UncompBGR) {
-            const size_t bpp = (kind == DdsKind::UncompRGBA || kind == DdsKind::UncompBGRA) ? 4u : 3u;
-            const size_t need = static_cast<size_t>(w) * h * bpp;
-            if (data_off + need > bytes.size()) {
-                out.error_message = "DDS 像素数据截断";
-                return false;
-            }
-            const uint8_t* src = bytes.data() + data_off;
-            const bool has_alpha = (bpp == 4u && (a_mask != 0 || data_off == 148));
-            for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-                if (kind == DdsKind::UncompBGRA || kind == DdsKind::UncompBGR) {
-                    rgba[i * 4u + 0] = src[i * bpp + 2];
-                    rgba[i * 4u + 1] = src[i * bpp + 1];
-                    rgba[i * 4u + 2] = src[i * bpp + 0];
-                } else {
-                    rgba[i * 4u + 0] = src[i * bpp + 0];
-                    rgba[i * 4u + 1] = src[i * bpp + 1];
-                    rgba[i * 4u + 2] = src[i * bpp + 2];
-                }
-                rgba[i * 4u + 3] = has_alpha ? src[i * bpp + 3] : 255u;
-            }
-        } else {
-            const uint32_t bw = (w + 3u) / 4u;
-            const uint32_t bh = (h + 3u) / 4u;
-            const size_t blk_sz = (kind == DdsKind::BC1) ? 8u : 16u;
-            if (data_off + static_cast<size_t>(bw) * bh * blk_sz > bytes.size()) {
-                out.error_message = "DDS 压缩块数据截断";
-                return false;
-            }
-            const uint8_t* src = bytes.data() + data_off;
-            for (uint32_t by = 0; by < bh; ++by) {
-                for (uint32_t bx = 0; bx < bw; ++bx) {
-                    uint8_t blk_px[16][4];
-                    if (kind == DdsKind::BC1) {
-                        decode_bc_color_block(src, blk_px, true);
-                    } else if (kind == DdsKind::BC2) {
-                        decode_bc_color_block(src + 8, blk_px, false);
-                        for (int i = 0; i < 16; ++i) {
-                            const uint8_t a4 = (src[i / 2] >> ((i & 1) * 4)) & 0x0Fu;
-                            blk_px[i][3] = static_cast<uint8_t>(a4 * 17u);
-                        }
+        const uint32_t w = static_cast<uint32_t>(xmax - xmin) + 1u;
+        const uint32_t h = static_cast<uint32_t>(ymax - ymin) + 1u;
+        if (w == 0 || h == 0 || static_cast<uint64_t>(w) * h > kMaxPixels) {
+            out.error_message = "PCX 尺寸无效";
+            return false;
+        }
+
+        // 256-color VGA palette at EOF (769 bytes starting with 0x0C) when bpp==8 && num_planes==1
+        const uint8_t* vga_pal = nullptr;
+        size_t data_end = bytes.size();
+        if (bpp == 8 && num_planes == 1 && bytes.size() >= 128u + 769u &&
+            bytes[bytes.size() - 769u] == 0x0Cu) {
+            vga_pal = bytes.data() + (bytes.size() - 768u);
+            data_end = bytes.size() - 769u;
+        }
+        const uint8_t* ega_pal = bytes.data() + 16u;
+
+        const size_t scanline_bytes = static_cast<size_t>(bytes_per_line) * num_planes;
+        std::vector<uint8_t> scanline(scanline_bytes);
+        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u, 255u);
+
+        size_t pos = 128u;
+        for (uint32_t y = 0; y < h; ++y) {
+            size_t out_i = 0;
+            if (encoding == 0) {
+                const size_t avail = (pos < data_end) ? std::min(scanline_bytes, data_end - pos) : 0u;
+                if (avail > 0) std::memcpy(scanline.data(), bytes.data() + pos, avail);
+                if (avail < scanline_bytes) std::memset(scanline.data() + avail, 0, scanline_bytes - avail);
+                pos += avail;
+            } else {
+                while (out_i < scanline_bytes && pos < data_end) {
+                    const uint8_t v = bytes[pos++];
+                    if ((v & 0xC0u) == 0xC0u) {
+                        const uint8_t count = v & 0x3Fu;
+                        if (pos >= data_end) break;
+                        const uint8_t val = bytes[pos++];
+                        const size_t n = std::min<size_t>(count, scanline_bytes - out_i);
+                        std::memset(scanline.data() + out_i, val, n);
+                        out_i += n;
                     } else {
-                        decode_bc_color_block(src + 8, blk_px, false);
-                        decode_bc3_alpha_block(src, blk_px);
+                        scanline[out_i++] = v;
                     }
-                    src += blk_sz;
+                }
+                if (out_i < scanline_bytes) {
+                    std::memset(scanline.data() + out_i, 0, scanline_bytes - out_i);
+                }
+            }
 
-                    for (uint32_t py = 0; py < 4; ++py) {
-                        const uint32_t y = by * 4u + py;
-                        if (y >= h) continue;
-                        for (uint32_t px = 0; px < 4; ++px) {
-                            const uint32_t x = bx * 4u + px;
-                            if (x >= w) continue;
-                            std::memcpy(rgba.data() + (static_cast<size_t>(y) * w + x) * 4u, blk_px[py * 4u + px], 4);
+            uint8_t* dst = rgba.data() + static_cast<size_t>(y) * w * 4u;
+            if (bpp == 8 && (num_planes == 3 || num_planes == 4)) {
+                const uint8_t* pr = scanline.data();
+                const uint8_t* pg = scanline.data() + bytes_per_line;
+                const uint8_t* pb = scanline.data() + static_cast<size_t>(bytes_per_line) * 2u;
+                const uint8_t* pa = (num_planes == 4) ? (scanline.data() + static_cast<size_t>(bytes_per_line) * 3u) : nullptr;
+                for (uint32_t x = 0; x < w && x < bytes_per_line; ++x) {
+                    dst[x * 4u + 0] = pr[x];
+                    dst[x * 4u + 1] = pg[x];
+                    dst[x * 4u + 2] = pb[x];
+                    dst[x * 4u + 3] = pa ? pa[x] : 255u;
+                }
+            } else if (bpp == 8 && num_planes == 1) {
+                for (uint32_t x = 0; x < w && x < bytes_per_line; ++x) {
+                    const uint8_t idx = scanline[x];
+                    if (vga_pal) {
+                        dst[x * 4u + 0] = vga_pal[idx * 3u + 0];
+                        dst[x * 4u + 1] = vga_pal[idx * 3u + 1];
+                        dst[x * 4u + 2] = vga_pal[idx * 3u + 2];
+                    } else {
+                        dst[x * 4u + 0] = dst[x * 4u + 1] = dst[x * 4u + 2] = idx;
+                    }
+                    dst[x * 4u + 3] = 255u;
+                }
+            } else if (bpp == 1 && num_planes == 1) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    const size_t bi = x >> 3u;
+                    const uint8_t bit = (bi < bytes_per_line) ? ((scanline[bi] >> (7u - (x & 7u))) & 1u) : 0u;
+                    const uint8_t v = bit ? 255u : 0u;
+                    dst[x * 4u + 0] = dst[x * 4u + 1] = dst[x * 4u + 2] = v;
+                    dst[x * 4u + 3] = 255u;
+                }
+            } else if (bpp == 1 && (num_planes == 3 || num_planes == 4)) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    const size_t bi = x >> 3u;
+                    const uint8_t shift = static_cast<uint8_t>(7u - (x & 7u));
+                    uint8_t idx = 0;
+                    for (uint8_t p = 0; p < num_planes; ++p) {
+                        if (bi < bytes_per_line) {
+                            idx |= static_cast<uint8_t>(((scanline[static_cast<size_t>(p) * bytes_per_line + bi] >> shift) & 1u) << p);
                         }
                     }
+                    dst[x * 4u + 0] = ega_pal[(idx & 15u) * 3u + 0];
+                    dst[x * 4u + 1] = ega_pal[(idx & 15u) * 3u + 1];
+                    dst[x * 4u + 2] = ega_pal[(idx & 15u) * 3u + 2];
+                    dst[x * 4u + 3] = 255u;
+                }
+            } else if (bpp == 4 && num_planes == 1) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    const size_t bi = x >> 1u;
+                    const uint8_t b = (bi < bytes_per_line) ? scanline[bi] : 0u;
+                    const uint8_t idx = (x & 1u) ? (b & 0x0Fu) : ((b >> 4u) & 0x0Fu);
+                    dst[x * 4u + 0] = ega_pal[idx * 3u + 0];
+                    dst[x * 4u + 1] = ega_pal[idx * 3u + 1];
+                    dst[x * 4u + 2] = ega_pal[idx * 3u + 2];
+                    dst[x * 4u + 3] = 255u;
+                }
+            } else if (bpp == 2 && num_planes == 1) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    const size_t bi = x >> 2u;
+                    const uint8_t b = (bi < bytes_per_line) ? scanline[bi] : 0u;
+                    const uint8_t idx = static_cast<uint8_t>((b >> (6u - (x & 3u) * 2u)) & 3u);
+                    dst[x * 4u + 0] = ega_pal[idx * 3u + 0];
+                    dst[x * 4u + 1] = ega_pal[idx * 3u + 1];
+                    dst[x * 4u + 2] = ega_pal[idx * 3u + 2];
+                    dst[x * 4u + 3] = 255u;
                 }
             }
         }
@@ -913,12 +875,87 @@ public:
     }
 };
 
+// ==================== 6. WBMP Codec (WAP Type 0 Monochrome Bitmap) ====================
+bool read_wbmp_uintvar(std::span<const uint8_t> bytes, size_t& pos, uint32_t& out) noexcept {
+    uint64_t val = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (pos >= bytes.size()) return false;
+        const uint8_t b = bytes[pos++];
+        val = (val << 7u) | (b & 0x7Fu);
+        if (val > 0xFFFFFFFFULL) return false;
+        if ((b & 0x80u) == 0) {
+            out = static_cast<uint32_t>(val);
+            return true;
+        }
+    }
+    return false;
+}
+
+class WbmpCodec final : public IImageCodec {
+public:
+    const char* name() const noexcept override { return "KPhoto-WBMP"; }
+
+    bool supports(ImageFormat fmt, std::span<const uint8_t>) const noexcept override {
+        return fmt == ImageFormat::Wbmp;
+    }
+
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+        size_t pos = 0;
+        uint32_t type_field = 0;
+        if (!read_wbmp_uintvar(bytes, pos, type_field) || type_field != 0u || pos >= bytes.size()) {
+            out.error_message = "不支持的 WBMP 类型";
+            return false;
+        }
+        const uint8_t fix_hdr = bytes[pos++];
+        if (fix_hdr & 0x80u) {
+            // Skip optional extension header bytes
+            while (pos < bytes.size()) {
+                const uint8_t ext = bytes[pos++];
+                if ((ext & 0x80u) == 0) break;
+            }
+        }
+        uint32_t w = 0, h = 0;
+        if (!read_wbmp_uintvar(bytes, pos, w) || !read_wbmp_uintvar(bytes, pos, h) ||
+            w == 0 || h == 0 || static_cast<uint64_t>(w) * h > kMaxPixels) {
+            out.error_message = "WBMP 尺寸无效";
+            return false;
+        }
+
+        const size_t row_bytes = (static_cast<size_t>(w) + 7u) / 8u;
+        if (pos + row_bytes * h > bytes.size()) {
+            out.error_message = "WBMP 像素数据截断";
+            return false;
+        }
+
+        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u, 255u);
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* srow = bytes.data() + pos + static_cast<size_t>(y) * row_bytes;
+            uint8_t* drow = rgba.data() + static_cast<size_t>(y) * w * 4u;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t bit = (srow[x >> 3u] >> (7u - (x & 7u))) & 1u;
+                const uint8_t v = bit ? 255u : 0u; // WBMP: 1 = white, 0 = black
+                drow[x * 4u + 0] = v;
+                drow[x * 4u + 1] = v;
+                drow[x * 4u + 2] = v;
+                drow[x * 4u + 3] = 255u;
+            }
+        }
+
+        out.original_width = w;
+        out.original_height = h;
+        out.has_alpha = false;
+        out.buffer = ktui::ImageBuffer::from_rgba8(w, h, std::move(rgba));
+        return out.buffer && out.buffer->valid();
+    }
+};
+
 } // namespace
 
 std::unique_ptr<IImageCodec> create_tga_codec() { return std::make_unique<TgaCodec>(); }
 std::unique_ptr<IImageCodec> create_pnm_codec() { return std::make_unique<PnmCodec>(); }
 std::unique_ptr<IImageCodec> create_hdr_codec() { return std::make_unique<HdrCodec>(); }
 std::unique_ptr<IImageCodec> create_psd_codec() { return std::make_unique<PsdCodec>(); }
-std::unique_ptr<IImageCodec> create_dds_codec() { return std::make_unique<DdsCodec>(); }
+std::unique_ptr<IImageCodec> create_pcx_codec() { return std::make_unique<PcxCodec>(); }
+std::unique_ptr<IImageCodec> create_wbmp_codec() { return std::make_unique<WbmpCodec>(); }
 
 } // namespace kphoto

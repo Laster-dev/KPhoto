@@ -601,6 +601,7 @@ add_library(kphoto_codecs STATIC
     src/codec/tiff_codec.cpp
     src/codec/heif_avif_codec.cpp
     src/codec/classic_codecs.cpp
+    src/codec/texture_codecs.cpp
     src/codec/image_encoder.cpp
     src/codec/codec_registry.cpp
 )

@@ -19,10 +19,11 @@ namespace kphoto {
 
 namespace {
 
-inline constexpr std::array<const char*, 39> kAssocExtensions = {
+inline constexpr std::array<const char*, 43> kAssocExtensions = {
     ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp", ".gif", ".bmp", ".dib",
-    ".tif", ".tiff", ".heic", ".heif", ".hif", ".avif", ".qoi", ".ico", ".cur", ".svg",
-    ".psd", ".tga", ".hdr", ".dds", ".pbm", ".pgm", ".ppm", ".pnm", ".pam",
+    ".tif", ".tiff", ".heic", ".heif", ".hif", ".avif", ".qoi", ".ico", ".cur", ".svg", ".svgz",
+    ".psd", ".tga", ".hdr", ".dds", ".ktx2", ".pcx", ".wbmp",
+    ".pbm", ".pgm", ".ppm", ".pnm", ".pam",
     ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef", ".srw", ".raf"
 };
 

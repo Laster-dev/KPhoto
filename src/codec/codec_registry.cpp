@@ -6,6 +6,7 @@
 #include "heif_avif_codec.hpp"
 #include "icc_profile.hpp"
 #include "jpeg_turbo_codec.hpp"
+#include "texture_codecs.hpp"
 #include "tiff_codec.hpp"
 
 #include <algorithm>
@@ -18,6 +19,10 @@
 #if defined(KPHOTO_HAS_WEBP)
 #include <webp/decode.h>
 #include <webp/demux.h>
+#endif
+
+#if defined(KPHOTO_HAS_ZLIB)
+#include <zlib.h>
 #endif
 
 #if defined(_WIN32)
@@ -451,7 +456,39 @@ public:
     }
 };
 
-// ==================== 4. SVG Codec (Infinite Vector Zoom via KerneTile SvgEngine) ====================
+// ==================== 4. SVG / SVGZ Codec (Infinite Vector Zoom via KerneTile SvgEngine) ====================
+bool inflate_gzip_to_string(std::span<const uint8_t> gz, std::string& out) {
+#if defined(KPHOTO_HAS_ZLIB)
+    z_stream zs{};
+    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) return false;
+    zs.next_in = const_cast<Bytef*>(gz.data());
+    zs.avail_in = static_cast<uInt>(gz.size());
+
+    out.clear();
+    constexpr size_t kMaxSvgBytes = 16ULL * 1024ULL * 1024ULL;
+    uint8_t chunk[16384];
+    int ret = Z_OK;
+    while (ret == Z_OK) {
+        zs.next_out = chunk;
+        zs.avail_out = sizeof(chunk);
+        ret = ::inflate(&zs, Z_NO_FLUSH);
+        const size_t have = sizeof(chunk) - zs.avail_out;
+        if (out.size() + have > kMaxSvgBytes) {
+            inflateEnd(&zs);
+            out.clear();
+            return false;
+        }
+        out.append(reinterpret_cast<const char*>(chunk), have);
+    }
+    inflateEnd(&zs);
+    return (ret == Z_STREAM_END) && !out.empty();
+#else
+    (void)gz;
+    (void)out;
+    return false;
+#endif
+}
+
 class SvgCodec final : public IImageCodec {
 public:
     const char* name() const noexcept override { return "KerneTile-SVG"; }
@@ -460,8 +497,16 @@ public:
         return fmt == ImageFormat::Svg;
     }
 
-    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions& opt, DecodedImage& out) const override {
-        std::string xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    bool decode(std::span<const uint8_t> bytes, ImageFormat, const DecodeOptions&, DecodedImage& out) const override {
+        std::string xml;
+        if (bytes.size() >= 2 && bytes[0] == 0x1Fu && bytes[1] == 0x8Bu) {
+            if (!inflate_gzip_to_string(bytes, xml)) {
+                out.error_message = "SVGZ (gzip) 解压失败";
+                return false;
+            }
+        } else {
+            xml.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        }
         if (xml.find("<svg") == std::string::npos && xml.find("<SVG") == std::string::npos) {
             out.error_message = "未找到有效的 SVG 根节点";
             return false;
@@ -603,6 +648,16 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
     if (bytes.size() >= 4 && std::memcmp(bytes.data(), "DDS ", 4) == 0) {
         return ImageFormat::Dds;
     }
+    if (bytes.size() >= 12 &&
+        bytes[0] == 0xAB && bytes[1] == 0x4B && bytes[2] == 0x54 && bytes[3] == 0x58 &&
+        bytes[4] == 0x20 && bytes[5] == 0x32 && bytes[6] == 0x30 && bytes[7] == 0xBB &&
+        bytes[8] == 0x0D && bytes[9] == 0x0A && bytes[10] == 0x1A && bytes[11] == 0x0A) {
+        return ImageFormat::Ktx2;
+    }
+    if (bytes.size() >= 2 && bytes[0] == 0x1Fu && bytes[1] == 0x8Bu &&
+        (ext == "svgz" || ext == "svg")) {
+        return ImageFormat::Svg;
+    }
     if (bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0) {
         const uint32_t box_sz = rd32be(bytes.data());
         const size_t scan_end = std::min<size_t>(bytes.size(), std::max<size_t>(12u, std::min<size_t>(box_sz, 256u)));
@@ -664,6 +719,14 @@ ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view
         if (tiff_le || tiff_be) {
             return ImageFormat::Tiff;
         }
+    }
+    if (bytes.size() >= 128 && bytes[0] == 0x0Au && bytes[1] <= 5u && bytes[2] <= 1u &&
+        (bytes[3] == 1u || bytes[3] == 2u || bytes[3] == 4u || bytes[3] == 8u) &&
+        (bytes[65] == 1u || bytes[65] == 3u || bytes[65] == 4u) && ext == "pcx") {
+        return ImageFormat::Pcx;
+    }
+    if (ext == "wbmp" && bytes.size() >= 4 && bytes[0] == 0x00u) {
+        return ImageFormat::Wbmp;
     }
     if (ext == "tga") return ImageFormat::Tga;
     if (is_raw_extension(ext)) return ImageFormat::RawPreview;
@@ -833,6 +896,9 @@ CodecRegistry::CodecRegistry() {
     register_codec(create_hdr_codec());
     register_codec(create_psd_codec());
     register_codec(create_dds_codec());
+    register_codec(create_ktx2_codec());
+    register_codec(create_pcx_codec());
+    register_codec(create_wbmp_codec());
     register_codec(std::make_unique<QoiCodec>());
     register_codec(std::make_unique<IcoCodec>());
     register_codec(std::make_unique<SvgCodec>());
@@ -935,8 +1001,8 @@ bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept 
     static constexpr const char* kExts[] = {
         "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp", "gif", "bmp", "dib",
         "heic", "heif", "hif", "avif",
-        "tif", "tiff", "qoi", "ico", "cur", "svg",
-        "tga", "psd", "hdr", "ppm", "pgm", "pbm", "pnm", "pam", "dds",
+        "tif", "tiff", "qoi", "ico", "cur", "svg", "svgz",
+        "tga", "psd", "hdr", "ppm", "pgm", "pbm", "pnm", "pam", "dds", "ktx2", "pcx", "wbmp",
         "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "pef", "srw", "raf"
     };
     for (const char* e : kExts) {
@@ -947,9 +1013,9 @@ bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept 
 
 std::vector<ktui::FileFilter> CodecRegistry::file_dialog_filters() {
     return {
-        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.apng;*.webp;*.gif;*.bmp;*.dib;*.heic;*.heif;*.hif;*.avif;*.tif;*.tiff;*.qoi;*.ico;*.cur;*.svg;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.dds;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
+        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.apng;*.webp;*.gif;*.bmp;*.dib;*.heic;*.heif;*.hif;*.avif;*.tif;*.tiff;*.qoi;*.ico;*.cur;*.svg;*.svgz;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.dds;*.ktx2;*.pcx;*.wbmp;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
         {"常见与现代图片 (JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF)", "*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.apng;*.webp;*.heic;*.heif;*.hif;*.avif;*.gif;*.bmp;*.dib;*.tif;*.tiff"},
-        {"设计 / 3D / 纹理 (PSD / HDR / TGA / DDS / PNM / QOI / SVG / ICO)", "*.psd;*.hdr;*.tga;*.dds;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.qoi;*.svg;*.ico;*.cur"},
+        {"设计 / 3D / 游戏贴图 (PSD / HDR / TGA / DDS / KTX2 / PNM / QOI / SVG / SVGZ / PCX / WBMP / ICO)", "*.psd;*.hdr;*.tga;*.dds;*.ktx2;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.qoi;*.svg;*.svgz;*.pcx;*.wbmp;*.ico;*.cur"},
         {"相机 RAW 预览 (CR2 / NEF / ARW / DNG)", "*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
         {"所有文件", "*.*"},
     };

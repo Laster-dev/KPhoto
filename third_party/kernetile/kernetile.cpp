@@ -19867,6 +19867,7 @@ Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bo
         m_platform_window->set_a11y_bridge(this);
         if (!is_popup) {
             kernetile::text::prewarm_text_engine_async();
+#if !defined(KERNETILE_PURE_GDI)
             if (s_hardware_acceleration_enabled) {
                 if (m_platform_window->supports_native_backdrop()) {
                     const bool is_dark = ThemeContext::current().is_dark;
@@ -19879,6 +19880,7 @@ Window::Window(uint32_t id, std::unique_ptr<IPlatformWindow> platform_window, bo
                     kernetile::KerneTileRenderer::prewarm_gpu_async(native, false);
                 }
             }
+#endif
         }
     }
     m_focus_manager.set_on_focus_changed([this](RenderBox*, RenderBox* next) {
@@ -20607,6 +20609,9 @@ void Window::ensure_renderer() {
             m_native_backdrop_synced_type = m_backdrop;
             m_native_backdrop_synced_dark = is_dark;
         } else {
+            if (m_native_backdrop_active && m_platform_window && m_platform_window->supports_native_backdrop()) {
+                m_platform_window->set_native_backdrop(0u, ThemeContext::current().is_dark);
+            }
             m_native_backdrop_active = false;
         }
     } else if (is_transparent_os_popup) {
@@ -78885,6 +78890,7 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
             ex_style |= WS_EX_LAYERED;
         }
     }
+#if !defined(KERNETILE_PURE_GDI)
     if (desc.use_composition && desc.type != WindowType::Popup && !m_transparent && is_win11_22h2_or_newer()) {
         // DirectComposition 透明合成交换链必须关闭 HWND GDI 重定向位图，否则背景会被白色 GDI 表面遮挡
         ex_style |= 0x00200000L; // WS_EX_NOREDIRECTIONBITMAP
@@ -78894,6 +78900,7 @@ Win32Window::Win32Window(const WindowDesc& desc, HINSTANCE hinstance)
             style &= ~WS_SYSMENU;
         }
     }
+#endif
 
     const bool auto_center = !m_is_popup && (m_position.x < 0.0f && m_position.y < 0.0f);
     int x = (!m_is_popup && m_position.x < 0.0f) ? CW_USEDEFAULT : static_cast<int>(std::lround(m_position.x));

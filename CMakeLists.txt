@@ -11,7 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(KPHOTO_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" ON)
 option(KPHOTO_ENABLE_WEBP "Build with bundled cross-platform libwebp (static & animated WebP)" ON)
-option(KPHOTO_ENABLE_LIBJPEG_TURBO "Build with bundled libjpeg-turbo (SIMD-accelerated JPEG decoding)" ON)
+option(KPHOTO_ENABLE_LIBJPEG_TURBO "Build with bundled libjpeg-turbo (SIMD-accelerated JPEG decoding; stb_image handles JPEG when OFF)" OFF)
 option(KPHOTO_ENABLE_TIFF "Build with bundled libtiff (LZW/Deflate/JPEG & multi-page TIFF)" ON)
 option(KPHOTO_ENABLE_SKCMS "Build with bundled skcms (ICC color profile management)" ON)
 option(KPHOTO_ENABLE_HEIF_AVIF "Build with bundled libheif + libde265 + libaom (HEIC/HEIF & AVIF decoding)" ON)
@@ -31,6 +31,8 @@ if (MSVC)
     if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         string(REPLACE "/O2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
         string(REPLACE "/Ob2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+        string(REPLACE "/O2" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+        string(REPLACE "/Ob2" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
         add_compile_options(
             $<$<COMPILE_LANGUAGE:CXX>:/W3>
             /utf-8
@@ -237,6 +239,13 @@ if (KPHOTO_ENABLE_TIFF)
     set(tiff-docs OFF CACHE BOOL "" FORCE)
     set(tiff-install OFF CACHE BOOL "" FORCE)
     set(cxx OFF CACHE BOOL "" FORCE)
+    set(ccitt OFF CACHE BOOL "" FORCE)
+    set(thunder OFF CACHE BOOL "" FORCE)
+    set(next OFF CACHE BOOL "" FORCE)
+    set(logluv OFF CACHE BOOL "" FORCE)
+    set(pixarlog OFF CACHE BOOL "" FORCE)
+    set(mdi OFF CACHE BOOL "" FORCE)
+    set(old-jpeg OFF CACHE BOOL "" FORCE)
     set(lzma OFF CACHE BOOL "" FORCE)
     set(zstd OFF CACHE BOOL "" FORCE)
     set(webp OFF CACHE BOOL "" FORCE)
@@ -287,86 +296,172 @@ if (KPHOTO_ENABLE_HEIF_AVIF)
     set(ENABLE_SDL OFF CACHE BOOL "" FORCE)
     set(ENABLE_DECODER OFF CACHE BOOL "" FORCE)
     set(ENABLE_ENCODER OFF CACHE BOOL "" FORCE)
-    set(DISABLE_SSE OFF CACHE BOOL "" FORCE)
+    set(DISABLE_SSE ON CACHE BOOL "" FORCE)
     set(BUILD_FRAMEWORK OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         libde265
         URL https://github.com/strukturag/libde265/archive/refs/tags/v1.0.15.tar.gz
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
-    FetchContent_MakeAvailable(libde265)
+    FetchContent_Populate(libde265)
+    if (EXISTS "${libde265_SOURCE_DIR}/libde265/util.h")
+        file(READ "${libde265_SOURCE_DIR}/libde265/util.h" _de265_util_h)
+        string(REPLACE "for each (type var in list)" "for (type var : list)" _de265_util_h_patched "${_de265_util_h}")
+        if (NOT _de265_util_h STREQUAL _de265_util_h_patched)
+            file(WRITE "${libde265_SOURCE_DIR}/libde265/util.h" "${_de265_util_h_patched}")
+        endif()
+    endif()
+    if (EXISTS "${libde265_SOURCE_DIR}/libde265/CMakeLists.txt")
+        file(READ "${libde265_SOURCE_DIR}/libde265/CMakeLists.txt" _de265_cm)
+        set(_de265_cm_patched "${_de265_cm}")
+        string(REPLACE "if(HAVE_X86)" "if(HAVE_X86 AND NOT DISABLE_SSE)" _de265_cm_patched "${_de265_cm_patched}")
+        if (NOT _de265_cm STREQUAL _de265_cm_patched)
+            file(WRITE "${libde265_SOURCE_DIR}/libde265/CMakeLists.txt" "${_de265_cm_patched}")
+        endif()
+    endif()
+    add_subdirectory("${libde265_SOURCE_DIR}" "${libde265_BINARY_DIR}" EXCLUDE_FROM_ALL)
     if (TARGET de265)
         target_compile_definitions(de265 PUBLIC LIBDE265_STATIC_BUILD)
+    endif()
+    if (TARGET x86_sse AND MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        target_compile_options(x86_sse PRIVATE /clang:-msse4.1)
     endif()
     foreach(_de265_tgt IN ITEMS de265 dec265 x86 x86_sse arm encoder algo)
         kphoto_configure_third_party_target(${_de265_tgt})
     endforeach()
 
-    # 2. libaom (AV1 decoder-only for AVIF)
-    if (WIN32 AND NOT PERL_EXECUTABLE)
-        find_package(Git QUIET)
-        set(_KPHOTO_PERL_HINTS)
-        if (GIT_EXECUTABLE)
-            get_filename_component(_KPHOTO_GIT_DIR "${GIT_EXECUTABLE}" DIRECTORY)
-            get_filename_component(_KPHOTO_GIT_ROOT "${_KPHOTO_GIT_DIR}" DIRECTORY)
-            list(APPEND _KPHOTO_PERL_HINTS "${_KPHOTO_GIT_ROOT}/usr/bin")
-        endif()
-        list(APPEND _KPHOTO_PERL_HINTS "C:/Program Files/Git/usr/bin" "C:/Program Files (x86)/Git/usr/bin")
-        find_program(PERL_EXECUTABLE NAMES perl HINTS ${_KPHOTO_PERL_HINTS})
-    endif()
-    set(CONFIG_AV1_DECODER 1 CACHE STRING "" FORCE)
-    set(CONFIG_AV1_ENCODER 0 CACHE STRING "" FORCE)
-    set(ENABLE_DOCS 0 CACHE STRING "" FORCE)
-    set(ENABLE_EXAMPLES 0 CACHE STRING "" FORCE)
-    set(ENABLE_TESTS 0 CACHE STRING "" FORCE)
-    set(ENABLE_TESTDATA 0 CACHE STRING "" FORCE)
-    set(ENABLE_TOOLS 0 CACHE STRING "" FORCE)
-    set(ENABLE_WERROR 0 CACHE STRING "" FORCE)
-    set(AOM_TARGET_CPU generic CACHE STRING "" FORCE)
-    find_program(_KPHOTO_AOM_NASM NAMES nasm yasm)
-    if (_KPHOTO_AOM_NASM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-        set(AOM_TARGET_CPU x86_64 CACHE STRING "" FORCE)
-    endif()
-    set(_KPHOTO_SAVED_C_FLAGS "${CMAKE_C_FLAGS}")
-    set(_KPHOTO_SAVED_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    set(_KPHOTO_SAVED_C_FLAGS_REL "${CMAKE_C_FLAGS_RELEASE}")
-    set(_KPHOTO_SAVED_CXX_FLAGS_REL "${CMAKE_CXX_FLAGS_RELEASE}")
-    set(_KPHOTO_SAVED_C_FLAGS_DBG "${CMAKE_C_FLAGS_DEBUG}")
-    set(_KPHOTO_SAVED_CXX_FLAGS_DBG "${CMAKE_CXX_FLAGS_DEBUG}")
+    # 2. dav1d (lightweight pure-C 8-bit AV1 decoder for AVIF; zero Meson/Perl/NASM required)
     FetchContent_Declare(
-        aom
-        URL https://aomedia.googlesource.com/aom/+archive/refs/tags/v3.11.0.tar.gz
+        dav1d
+        URL https://code.videolan.org/videolan/dav1d/-/archive/1.5.1/dav1d-1.5.1.tar.gz
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
-    FetchContent_MakeAvailable(aom)
-    set(CMAKE_C_FLAGS "${_KPHOTO_SAVED_C_FLAGS}" CACHE STRING "" FORCE)
-    set(CMAKE_CXX_FLAGS "${_KPHOTO_SAVED_CXX_FLAGS}" CACHE STRING "" FORCE)
-    set(CMAKE_C_FLAGS_RELEASE "${_KPHOTO_SAVED_C_FLAGS_REL}" CACHE STRING "" FORCE)
-    set(CMAKE_CXX_FLAGS_RELEASE "${_KPHOTO_SAVED_CXX_FLAGS_REL}" CACHE STRING "" FORCE)
-    set(CMAKE_C_FLAGS_DEBUG "${_KPHOTO_SAVED_C_FLAGS_DBG}" CACHE STRING "" FORCE)
-    set(CMAKE_CXX_FLAGS_DEBUG "${_KPHOTO_SAVED_CXX_FLAGS_DBG}" CACHE STRING "" FORCE)
-    set(CMAKE_C_FLAGS "${_KPHOTO_SAVED_C_FLAGS}")
-    set(CMAKE_CXX_FLAGS "${_KPHOTO_SAVED_CXX_FLAGS}")
-    set(CMAKE_C_FLAGS_RELEASE "${_KPHOTO_SAVED_C_FLAGS_REL}")
-    set(CMAKE_CXX_FLAGS_RELEASE "${_KPHOTO_SAVED_CXX_FLAGS_REL}")
-    set(CMAKE_C_FLAGS_DEBUG "${_KPHOTO_SAVED_C_FLAGS_DBG}")
-    set(CMAKE_CXX_FLAGS_DEBUG "${_KPHOTO_SAVED_CXX_FLAGS_DBG}")
-    set(AOM_INCLUDE_DIR "${aom_SOURCE_DIR}" CACHE PATH "" FORCE)
-    set(AOM_LIBRARY "$<BUILD_INTERFACE:aom>" CACHE STRING "" FORCE)
-    foreach(_aom_tgt IN ITEMS aom aom_av1_common aom_av1_decoder aom_dsp aom_dsp_common aom_dsp_decoder aom_mem aom_ports aom_util)
-        kphoto_configure_third_party_target(${_aom_tgt})
-    endforeach()
+    FetchContent_Populate(dav1d)
+    set(_dav1d_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/dav1d_gen")
+    file(MAKE_DIRECTORY "${_dav1d_gen_dir}")
+    file(WRITE "${_dav1d_gen_dir}/vcs_version.h" "#define DAV1D_VERSION \"1.5.1\"\n")
+    set(_dav1d_config_h
+        "#pragma once\n"
+        "#define ARCH_AARCH64 0\n"
+        "#define ARCH_ARM 0\n"
+        "#define ARCH_LOONGARCH 0\n"
+        "#define ARCH_LOONGARCH32 0\n"
+        "#define ARCH_LOONGARCH64 0\n"
+        "#define ARCH_PPC64LE 0\n"
+        "#define ARCH_RISCV 0\n"
+        "#define ARCH_RV32 0\n"
+        "#define ARCH_RV64 0\n"
+        "#define ARCH_X86 0\n"
+        "#define ARCH_X86_32 0\n"
+        "#define ARCH_X86_64 0\n"
+        "#define CONFIG_8BPC 1\n"
+        "#define CONFIG_16BPC 0\n"
+        "#define CONFIG_LOG 0\n"
+        "#define CONFIG_MACOS_KPERF 0\n"
+        "#define ENDIANNESS_BIG 0\n"
+        "#define HAVE_ASM 0\n"
+        "#define HAVE_C11_GENERIC 1\n"
+        "#define TRIM_DSP_FUNCTIONS 1\n"
+    )
+    if (WIN32)
+        list(APPEND _dav1d_config_h
+            "#define HAVE_ALIGNED_MALLOC 1\n"
+            "#define HAVE_UNISTD_H 0\n"
+            "#define HAVE_IO_H 1\n"
+            "#define HAVE_PTHREAD_H 0\n"
+            "#define HAVE_CLOCK_GETTIME 0\n"
+            "#define HAVE_POSIX_MEMALIGN 0\n"
+            "#define HAVE_MEMALIGN 0\n"
+            "#define HAVE_ALIGNED_ALLOC 0\n"
+        )
+    else()
+        list(APPEND _dav1d_config_h
+            "#define HAVE_ALIGNED_MALLOC 0\n"
+            "#define HAVE_UNISTD_H 1\n"
+            "#define HAVE_IO_H 0\n"
+            "#define HAVE_PTHREAD_H 1\n"
+            "#define HAVE_CLOCK_GETTIME 1\n"
+            "#define HAVE_POSIX_MEMALIGN 1\n"
+            "#define HAVE_MEMALIGN 0\n"
+            "#define HAVE_ALIGNED_ALLOC 0\n"
+        )
+    endif()
+    string(CONCAT _dav1d_config_str ${_dav1d_config_h})
+    file(WRITE "${_dav1d_gen_dir}/config.h" "${_dav1d_config_str}")
+
+    set(_dav1d_common_srcs
+        "${dav1d_SOURCE_DIR}/src/cdf.c"
+        "${dav1d_SOURCE_DIR}/src/cpu.c"
+        "${dav1d_SOURCE_DIR}/src/ctx.c"
+        "${dav1d_SOURCE_DIR}/src/data.c"
+        "${dav1d_SOURCE_DIR}/src/decode.c"
+        "${dav1d_SOURCE_DIR}/src/dequant_tables.c"
+        "${dav1d_SOURCE_DIR}/src/getbits.c"
+        "${dav1d_SOURCE_DIR}/src/intra_edge.c"
+        "${dav1d_SOURCE_DIR}/src/itx_1d.c"
+        "${dav1d_SOURCE_DIR}/src/lf_mask.c"
+        "${dav1d_SOURCE_DIR}/src/lib.c"
+        "${dav1d_SOURCE_DIR}/src/log.c"
+        "${dav1d_SOURCE_DIR}/src/mem.c"
+        "${dav1d_SOURCE_DIR}/src/msac.c"
+        "${dav1d_SOURCE_DIR}/src/obu.c"
+        "${dav1d_SOURCE_DIR}/src/pal.c"
+        "${dav1d_SOURCE_DIR}/src/picture.c"
+        "${dav1d_SOURCE_DIR}/src/qm.c"
+        "${dav1d_SOURCE_DIR}/src/ref.c"
+        "${dav1d_SOURCE_DIR}/src/refmvs.c"
+        "${dav1d_SOURCE_DIR}/src/scan.c"
+        "${dav1d_SOURCE_DIR}/src/tables.c"
+        "${dav1d_SOURCE_DIR}/src/thread_task.c"
+        "${dav1d_SOURCE_DIR}/src/warpmv.c"
+        "${dav1d_SOURCE_DIR}/src/wedge.c"
+    )
+    if (WIN32)
+        list(APPEND _dav1d_common_srcs "${dav1d_SOURCE_DIR}/src/win32/thread.c")
+    endif()
+
+    set(_dav1d_tmpl_srcs
+        "${dav1d_SOURCE_DIR}/src/cdef_apply_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/cdef_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/fg_apply_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/filmgrain_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/ipred_prepare_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/ipred_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/itx_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/lf_apply_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/loopfilter_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/looprestoration_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/lr_apply_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/mc_tmpl.c"
+        "${dav1d_SOURCE_DIR}/src/recon_tmpl.c"
+    )
+    set_source_files_properties(${_dav1d_tmpl_srcs} PROPERTIES COMPILE_DEFINITIONS "BITDEPTH=8")
+
+    add_library(dav1d STATIC ${_dav1d_common_srcs} ${_dav1d_tmpl_srcs})
+    set_target_properties(dav1d PROPERTIES C_STANDARD 11)
+    target_include_directories(dav1d
+        PUBLIC "${dav1d_SOURCE_DIR}/include"
+        PRIVATE "${_dav1d_gen_dir}" "${dav1d_SOURCE_DIR}" "${dav1d_SOURCE_DIR}/src" "${dav1d_SOURCE_DIR}/include/dav1d"
+    )
+    if (MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        target_compile_options(dav1d PRIVATE /experimental:c11atomics)
+    endif()
+    kphoto_configure_third_party_target(dav1d)
+
+    set(_KPHOTO_SAVED_C_FLAGS "${CMAKE_C_FLAGS}")
+    set(_KPHOTO_SAVED_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
     # 3. libheif (unified HEIC/HEIF + AVIF container & decoder)
     set(ENABLE_PLUGIN_LOADING OFF CACHE BOOL "" FORCE)
+    set(ENABLE_MULTITHREADING_SUPPORT OFF CACHE BOOL "" FORCE)
     set(WITH_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(WITH_GDK_PIXBUF OFF CACHE BOOL "" FORCE)
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
     set(WITH_LIBDE265 ON CACHE BOOL "" FORCE)
-    set(WITH_AOM_DECODER ON CACHE BOOL "" FORCE)
+    set(WITH_DAV1D ON CACHE BOOL "" FORCE)
+    set(WITH_AOM_DECODER OFF CACHE BOOL "" FORCE)
     set(WITH_AOM_ENCODER OFF CACHE BOOL "" FORCE)
     set(WITH_X265 OFF CACHE BOOL "" FORCE)
-    set(WITH_DAV1D OFF CACHE BOOL "" FORCE)
     set(WITH_RAV1E OFF CACHE BOOL "" FORCE)
     set(WITH_SvtEnc OFF CACHE BOOL "" FORCE)
     set(WITH_JPEG_DECODER OFF CACHE BOOL "" FORCE)
@@ -389,6 +484,84 @@ if (KPHOTO_ENABLE_HEIF_AVIF)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(libheif)
+    # Strip encoder-only & 16-bit-output color-conversion ops from libheif (KPhoto only decodes to 8-bit RGBA)
+    if (EXISTS "${libheif_SOURCE_DIR}/libheif/color-conversion/colorconversion.cc")
+        file(READ "${libheif_SOURCE_DIR}/libheif/color-conversion/colorconversion.cc" _heif_cc)
+        set(_heif_cc_patched "${_heif_cc}")
+        foreach(_dead_op IN ITEMS
+            "ops.emplace_back(std::make_shared<Op_RGB24_32_to_RGB>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr420_to_RGB24>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr420_to_RRGGBBaa>());"
+            "ops.emplace_back(std::make_shared<Op_RGB_HDR_to_RRGGBBaa_BE>());"
+            "ops.emplace_back(std::make_shared<Op_RGB_to_RRGGBBaa_BE>());"
+            "ops.emplace_back(std::make_shared<Op_mono_to_YCbCr420>());"
+            "ops.emplace_back(std::make_shared<Op_RRGGBBaa_swap_endianness>());"
+            "ops.emplace_back(std::make_shared<Op_RRGGBBaa_BE_to_RGB_HDR>());"
+            "ops.emplace_back(std::make_shared<Op_RGB24_32_to_YCbCr>());"
+            "ops.emplace_back(std::make_shared<Op_RGB_to_YCbCr<uint8_t>>());"
+            "ops.emplace_back(std::make_shared<Op_RGB_to_YCbCr<uint16_t>>());"
+            "ops.emplace_back(std::make_shared<Op_RRGGBBxx_HDR_to_YCbCr420>());"
+            "ops.emplace_back(std::make_shared<Op_RGB24_32_to_YCbCr444_GBR>());"
+            "ops.emplace_back(std::make_shared<Op_drop_alpha_plane>());"
+            "ops.emplace_back(std::make_shared<Op_to_hdr_planes>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr444_to_YCbCr420_average<uint8_t>>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr444_to_YCbCr420_average<uint16_t>>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr444_to_YCbCr422_average<uint8_t>>());"
+            "ops.emplace_back(std::make_shared<Op_YCbCr444_to_YCbCr422_average<uint16_t>>());"
+            "ops.emplace_back(std::make_shared<Op_Any_RGB_to_YCbCr_420_Sharp>());"
+        )
+            string(REPLACE "${_dead_op}" "// stripped: ${_dead_op}" _heif_cc_patched "${_heif_cc_patched}")
+        endforeach()
+        if (NOT _heif_cc STREQUAL _heif_cc_patched)
+            file(WRITE "${libheif_SOURCE_DIR}/libheif/color-conversion/colorconversion.cc" "${_heif_cc_patched}")
+        endif()
+    endif()
+    # Strip unused HEIF image item types (JPEG/VVC/AVC/JPEG2000/mask/overlay/tiled; keep HEVC/AVIF/Grid/iden)
+    if (EXISTS "${libheif_SOURCE_DIR}/libheif/image-items/image_item.cc")
+        file(READ "${libheif_SOURCE_DIR}/libheif/image-items/image_item.cc" _heif_ii)
+        set(_heif_ii_patched "${_heif_ii}")
+        foreach(_dead_item IN ITEMS
+            "return std::make_shared<ImageItem_JPEG>(ctx, id);"
+            "return std::make_shared<ImageItem_VVC>(ctx, id);"
+            "return std::make_shared<ImageItem_AVC>(ctx, id);"
+            "return std::make_shared<ImageItem_JPEG2000>(ctx, id);"
+            "return std::make_shared<ImageItem_mask>(ctx, id);"
+            "return std::make_shared<ImageItem_Overlay>(ctx, id);"
+            "return std::make_shared<ImageItem_Tiled>(ctx, id);"
+            "return std::make_shared<ImageItem_JPEG>(ctx);"
+            "return std::make_shared<ImageItem_VVC>(ctx);"
+            "return std::make_shared<ImageItem_JPEG2000>(ctx);"
+            "return std::make_shared<ImageItem_mask>(ctx);"
+        )
+            string(REPLACE "${_dead_item}" "return nullptr; // stripped" _heif_ii_patched "${_heif_ii_patched}")
+        endforeach()
+        if (NOT _heif_ii STREQUAL _heif_ii_patched)
+            file(WRITE "${libheif_SOURCE_DIR}/libheif/image-items/image_item.cc" "${_heif_ii_patched}")
+        endif()
+    endif()
+    # Strip unused HEIF region annotation parsing (region.cc)
+    if (EXISTS "${libheif_SOURCE_DIR}/libheif/context.cc")
+        file(READ "${libheif_SOURCE_DIR}/libheif/context.cc" _heif_ctx)
+        string(REPLACE "if (item_type != fourcc(\"rgan\")) {" "if (true) { // stripped rgan" _heif_ctx_patched "${_heif_ctx}")
+        if (NOT _heif_ctx STREQUAL _heif_ctx_patched)
+            file(WRITE "${libheif_SOURCE_DIR}/libheif/context.cc" "${_heif_ctx_patched}")
+        endif()
+    endif()
+    foreach(_heif_t IN ITEMS heif heifio)
+        if (TARGET ${_heif_t})
+            target_compile_definitions(${_heif_t} PUBLIC LIBHEIF_STATIC_BUILD)
+            foreach(_prop IN ITEMS COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
+                get_target_property(_heif_defs ${_heif_t} ${_prop})
+                if (_heif_defs)
+                    list(FILTER _heif_defs EXCLUDE REGEX "^(LIBHEIF_EXPORTS|HAVE_VISIBILITY)(=.*)?$")
+                    set_target_properties(${_heif_t} PROPERTIES ${_prop} "${_heif_defs}")
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+    if (TARGET heifio)
+        set_target_properties(heifio PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
     set(CMAKE_C_FLAGS "${_KPHOTO_SAVED_C_FLAGS}" CACHE STRING "" FORCE)
     set(CMAKE_CXX_FLAGS "${_KPHOTO_SAVED_CXX_FLAGS}" CACHE STRING "" FORCE)
     set(CMAKE_C_FLAGS "${_KPHOTO_SAVED_C_FLAGS}")
@@ -407,7 +580,7 @@ if (KPHOTO_PURE_GDI)
     target_compile_definitions(kernetile_sdk PUBLIC KERNETILE_PURE_GDI=1)
 endif()
 if (MSVC)
-    target_compile_options(kernetile_sdk PRIVATE /W0 /bigobj)
+    target_compile_options(kernetile_sdk PRIVATE /W0 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
     if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set_target_properties(kernetile_sdk PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
     endif()
@@ -442,7 +615,7 @@ target_compile_definitions(kphoto_codecs PUBLIC
     $<$<BOOL:${KPHOTO_ENABLE_HEIF_AVIF}>:KPHOTO_HAS_HEIF_AVIF=1>
 )
 if (KPHOTO_ENABLE_WEBP)
-    target_link_libraries(kphoto_codecs PRIVATE webp webpdemux)
+    target_link_libraries(kphoto_codecs PRIVATE webpdecoder webpdemux)
     target_include_directories(kphoto_codecs PRIVATE "${libwebp_SOURCE_DIR}/src")
 endif()
 if (KPHOTO_NEED_ZLIB)
@@ -468,7 +641,7 @@ if (KPHOTO_ENABLE_HEIF_AVIF)
     )
 endif()
 if (MSVC)
-    target_compile_options(kphoto_codecs PRIVATE /bigobj)
+    target_compile_options(kphoto_codecs PRIVATE /bigobj $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
 endif()
 
 # ==================== KPhoto Executable ====================
@@ -490,7 +663,7 @@ target_compile_definitions(KPhoto PRIVATE
 target_link_libraries(KPhoto PRIVATE kphoto_codecs)
 
 if (MSVC)
-    target_compile_options(KPhoto PRIVATE /bigobj)
+    target_compile_options(KPhoto PRIVATE /bigobj $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
     target_link_options(KPhoto PRIVATE
         "/SUBSYSTEM:WINDOWS"
         "/ENTRY:mainCRTStartup"

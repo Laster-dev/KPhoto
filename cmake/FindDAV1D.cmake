@@ -1,0 +1,8 @@
+if (TARGET dav1d)
+    set(DAV1D_FOUND TRUE)
+    set(DAV1D_INCLUDE_DIR "${dav1d_SOURCE_DIR}/include")
+    set(DAV1D_INCLUDE_DIRS "${dav1d_SOURCE_DIR}/include")
+    set(DAV1D_LIBRARIES "$<BUILD_INTERFACE:dav1d>")
+    set(DAV1D_LIBRARY "$<BUILD_INTERFACE:dav1d>")
+    return()
+endif()

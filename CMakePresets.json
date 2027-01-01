@@ -49,6 +49,19 @@
       }
     },
     {
+      "name": "win-clang-release",
+      "displayName": "Windows Clang-CL x64 Release (Ninja, Pure-GDI CPU, -Oz LTO)",
+      "inherits": "base-win-msvc-x64",
+      "binaryDir": "${sourceDir}/build/clang-release",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_LINKER": "lld-link",
+        "CMAKE_BUILD_TYPE": "Release",
+        "KPHOTO_PURE_GDI": "ON"
+      }
+    },
+    {
       "name": "win-msvc-gpu-release",
       "displayName": "Windows MSVC x64 GPU Release (Ninja, D3D12)",
       "inherits": "base-win-msvc-x64",
@@ -67,6 +80,10 @@
     {
       "name": "win-msvc-release",
       "configurePreset": "win-msvc-release"
+    },
+    {
+      "name": "win-clang-release",
+      "configurePreset": "win-clang-release"
     },
     {
       "name": "win-msvc-gpu-release",

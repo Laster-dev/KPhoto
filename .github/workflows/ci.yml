@@ -6,32 +6,92 @@ on:
   pull_request:
     branches: [ main ]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Configure (MSVC Release)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_BUILD_TESTS=ON
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Restore FetchContent & sccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps-cache
+            .sccache
+          key: kphoto-clang-windows-x64-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            kphoto-clang-windows-x64-${{ hashFiles('CMakeLists.txt') }}-
+            kphoto-clang-windows-x64-
+      - name: Configure (Windows x64 Clang-CL Release)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang-cl
+          -DCMAKE_CXX_COMPILER=clang-cl
+          -DCMAKE_LINKER=lld-link
+          -DCMAKE_AR=llvm-lib
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DFETCHCONTENT_BASE_DIR=../.deps-cache
+          -DKPHOTO_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --target KPhoto kphoto_codec_tests -j
       - name: Run Unit Tests
         run: .\build\kphoto_codec_tests.exe
+      - name: Print Binary Size & sccache Stats
+        shell: bash
+        run: |
+          ls -lh build/KPhoto.exe
+          sccache --show-stats
 
   build-linux:
     runs-on: ubuntu-24.04
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
     steps:
       - uses: actions/checkout@v4
-      - name: Install System Dependencies
+      - name: Install Clang, LLD & System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
-      - name: Configure (Linux Release)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_BUILD_TESTS=ON
+          sudo apt-get install -y clang lld ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Restore FetchContent & sccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps-cache
+            .sccache
+          key: kphoto-clang-linux-x64-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            kphoto-clang-linux-x64-${{ hashFiles('CMakeLists.txt') }}-
+            kphoto-clang-linux-x64-
+      - name: Configure (Linux x64 Clang Release)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DFETCHCONTENT_BASE_DIR=../.deps-cache
+          -DKPHOTO_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --target KPhoto kphoto_codec_tests -j
       - name: Run Unit Tests
         run: ./build/kphoto_codec_tests
+      - name: Print Binary Size & sccache Stats
+        run: |
+          strip --strip-unneeded build/KPhoto
+          ls -lh build/KPhoto
+          sccache --show-stats

@@ -6,10 +6,15 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag name (e.g. v0.0.1)'
+      version:
+        description: 'Version to release (e.g. 0.0.1 or v0.0.1)'
         required: true
-        default: 'v0.0.1'
+        default: '0.0.1'
+      prerelease:
+        description: 'Mark as pre-release'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -18,6 +23,9 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +34,7 @@ jobs:
             os: windows-latest
             platform: windows
             msvc_arch: x64
+            clang_target: x86_64-pc-windows-msvc
             cmake_extra: ""
             run_tests: true
             ext: ".exe"
@@ -33,6 +42,7 @@ jobs:
             os: windows-latest
             platform: windows
             msvc_arch: x64_arm64
+            clang_target: arm64-pc-windows-msvc
             cmake_extra: "-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64"
             run_tests: false
             ext: ".exe"
@@ -40,6 +50,7 @@ jobs:
             os: ubuntu-24.04
             platform: linux
             msvc_arch: ""
+            clang_target: ""
             cmake_extra: ""
             run_tests: true
             ext: ""
@@ -47,6 +58,7 @@ jobs:
             os: ubuntu-24.04-arm
             platform: linux
             msvc_arch: ""
+            clang_target: ""
             cmake_extra: ""
             run_tests: true
             ext: ""
@@ -59,31 +71,70 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+            RAW="${{ inputs.version }}"
           else
-            TAG="${GITHUB_REF_NAME}"
+            RAW="${GITHUB_REF_NAME}"
           fi
-          VERSION="${TAG#v}"
+          VERSION="${RAW#v}"
+          TAG="v${VERSION}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "asset=KPhoto-${VERSION}-${{ matrix.target }}${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
 
-      - name: Setup MSVC (${{ matrix.msvc_arch }})
+      - name: Setup MSVC SDK (${{ matrix.msvc_arch }})
         if: matrix.platform == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.msvc_arch }}
 
-      - name: Install Linux Dependencies
+      - name: Install Clang, LLD & Linux Dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
+          sudo apt-get install -y clang lld ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
 
-      - name: Configure
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Restore FetchContent & sccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps-cache
+            .sccache
+          key: kphoto-clang-${{ matrix.target }}-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            kphoto-clang-${{ matrix.target }}-${{ hashFiles('CMakeLists.txt') }}-
+            kphoto-clang-${{ matrix.target }}-
+
+      - name: Configure (Windows Clang-CL)
+        if: matrix.platform == 'windows'
         run: >
           cmake -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DKPHOTO_VERSION=${{ steps.ver.outputs.version }}
+          -DCMAKE_C_COMPILER=clang-cl
+          -DCMAKE_CXX_COMPILER=clang-cl
+          -DCMAKE_LINKER=lld-link
+          -DCMAKE_AR=llvm-lib
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_C_FLAGS="--target=${{ matrix.clang_target }}"
+          -DCMAKE_CXX_FLAGS="--target=${{ matrix.clang_target }}"
+          -DFETCHCONTENT_BASE_DIR=../.deps-cache
+          -DKPHOTO_BUILD_TESTS=ON
+          ${{ matrix.cmake_extra }}
+
+      - name: Configure (Linux Clang)
+        if: matrix.platform == 'linux'
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DKPHOTO_VERSION=${{ steps.ver.outputs.version }}
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DFETCHCONTENT_BASE_DIR=../.deps-cache
           -DKPHOTO_BUILD_TESTS=ON
           ${{ matrix.cmake_extra }}
 
@@ -98,7 +149,7 @@ jobs:
         if: matrix.platform == 'linux' && matrix.run_tests
         run: ./build/kphoto_codec_tests
 
-      - name: Stage Single-File Binary
+      - name: Stage Single-File Binary & Print Cache Stats
         shell: bash
         run: |
           mkdir -p dist
@@ -110,6 +161,7 @@ jobs:
             chmod +x "dist/${{ steps.ver.outputs.asset }}"
           fi
           ls -lh "dist/${{ steps.ver.outputs.asset }}"
+          sccache --show-stats
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -124,6 +176,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download All 4 Release Binaries
         uses: actions/download-artifact@v4
@@ -139,16 +193,27 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+            RAW="${{ inputs.version }}"
+            PRERELEASE="${{ inputs.prerelease }}"
           else
-            TAG="${GITHUB_REF_NAME}"
+            RAW="${GITHUB_REF_NAME}"
+            PRERELEASE="false"
           fi
-          VERSION="${TAG#v}"
+          VERSION="${RAW#v}"
+          TAG="v${VERSION}"
+
+          # For workflow_dispatch, ensure the git tag exists on current commit
+          if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG}" -m "KPhoto ${TAG}"
+            git push origin "${TAG}"
+          fi
 
           cat <<EOF > release-notes.md
           ## KPhoto ${TAG}
 
-          轻量级、单文件、跨平台看图软件首个预览版（Windows + Linux，x64 & arm64）。
+          轻量级、单文件、跨平台看图软件（全平台 Clang + LTO 编译，Windows + Linux，x64 & arm64）。
 
           ### 核心特性
           - **零外部依赖单文件**：纯静态构建，无动态插件 DLL，启动极快、低内存占用。
@@ -171,11 +236,18 @@ jobs:
           | Linux | ARM64 | \`KPhoto-${VERSION}-linux-arm64\` |
           EOF
 
+          EXTRA_FLAGS=()
+          if [ "${PRERELEASE}" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
             gh release edit "${TAG}" --title "KPhoto ${TAG}" --notes-file release-notes.md
           else
             gh release create "${TAG}" release-assets/* \
               --title "KPhoto ${TAG}" \
-              --notes-file release-notes.md
+              --notes-file release-notes.md \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
           fi

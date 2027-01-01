@@ -3,7 +3,8 @@ if (NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum policy version for bundled third-party CMakeLists")
 endif()
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF CACHE BOOL "Do not treat third-party compiler warnings as errors" FORCE)
-project(KPhoto VERSION 0.0.1 LANGUAGES C CXX)
+set(KPHOTO_VERSION "0.0.1" CACHE STRING "KPhoto version")
+project(KPhoto VERSION ${KPHOTO_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,14 +79,30 @@ if (MSVC)
         )
     endif()
 elseif (UNIX AND NOT APPLE)
-    add_compile_options(
-        $<$<CONFIG:Release>:-Os>
-        $<$<CONFIG:Release>:-ffunction-sections>
-        $<$<CONFIG:Release>:-fdata-sections>
-    )
-    add_link_options(
-        $<$<CONFIG:Release>:-Wl,--gc-sections>
-    )
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        add_compile_options(
+            $<$<CONFIG:Release>:-Oz>
+            $<$<CONFIG:Release>:-ffunction-sections>
+            $<$<CONFIG:Release>:-fdata-sections>
+            $<$<CONFIG:Release>:-fmerge-all-constants>
+            $<$<CONFIG:Release>:-flto=thin>
+        )
+        add_link_options(
+            $<$<CONFIG:Release>:-fuse-ld=lld>
+            $<$<CONFIG:Release>:-flto=thin>
+            $<$<CONFIG:Release>:-Wl,--gc-sections>
+            $<$<CONFIG:Release>:-Wl,--icf=all>
+        )
+    else()
+        add_compile_options(
+            $<$<CONFIG:Release>:-Os>
+            $<$<CONFIG:Release>:-ffunction-sections>
+            $<$<CONFIG:Release>:-fdata-sections>
+        )
+        add_link_options(
+            $<$<CONFIG:Release>:-Wl,--gc-sections>
+        )
+    endif()
 endif()
 
 include(FetchContent)

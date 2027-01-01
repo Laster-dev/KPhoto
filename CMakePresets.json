@@ -30,32 +30,32 @@
     },
     {
       "name": "win-msvc-debug",
-      "displayName": "Windows MSVC x64 Debug (Ninja)",
+      "displayName": "Windows MSVC x64 Debug (Ninja, Pure-GDI CPU)",
       "inherits": "base-win-msvc-x64",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "KPHOTO_PURE_GDI": "OFF"
+        "KPHOTO_PURE_GDI": "ON"
       }
     },
     {
       "name": "win-msvc-release",
-      "displayName": "Windows MSVC x64 Release (Ninja)",
+      "displayName": "Windows MSVC x64 Release (Ninja, Pure-GDI CPU)",
       "inherits": "base-win-msvc-x64",
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "KPHOTO_PURE_GDI": "OFF"
+        "KPHOTO_PURE_GDI": "ON"
       }
     },
     {
-      "name": "win-msvc-pure-gdi-release",
-      "displayName": "Windows MSVC x64 Pure-GDI Release (Ninja)",
+      "name": "win-msvc-gpu-release",
+      "displayName": "Windows MSVC x64 GPU Release (Ninja, D3D12)",
       "inherits": "base-win-msvc-x64",
-      "binaryDir": "${sourceDir}/build/pure-gdi-release",
+      "binaryDir": "${sourceDir}/build/gpu-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "KPHOTO_PURE_GDI": "ON"
+        "KPHOTO_PURE_GDI": "OFF"
       }
     }
   ],
@@ -69,8 +69,8 @@
       "configurePreset": "win-msvc-release"
     },
     {
-      "name": "win-msvc-pure-gdi-release",
-      "configurePreset": "win-msvc-pure-gdi-release"
+      "name": "win-msvc-gpu-release",
+      "configurePreset": "win-msvc-gpu-release"
     }
   ]
 }

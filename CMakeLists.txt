@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(KPHOTO_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" OFF)
+option(KPHOTO_PURE_GDI "Build KerneTile UI with pure GDI + CPU rasterizer (zero D3D12)" ON)
 option(KPHOTO_ENABLE_WEBP "Build with bundled cross-platform libwebp (static & animated WebP)" ON)
 
 if (MSVC)

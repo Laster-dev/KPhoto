@@ -27,18 +27,11 @@ KPhoto/
 
 ## 构建方法 / Build
 
-需要支持 C++20 的编译器（Windows 推荐 Visual Studio 2022/2026 + CMake + Ninja）。
+需要支持 C++20 的编译器（Windows 推荐 Visual Studio 2022/2026 + CMake + Ninja），默认采用 **Pure-GDI 纯 CPU 光栅绘制**（零 D3D12 依赖，极低内存与秒开）：
 
 ```powershell
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-如需构建零 D3D12 依赖的 Pure-GDI 极低内存版本：
-
-```powershell
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_PURE_GDI=ON
-cmake --build build
+cmake --preset win-msvc-release
+cmake --build --preset win-msvc-release
 ```
 
 ## 开源协议 / License

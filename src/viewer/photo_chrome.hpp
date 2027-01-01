@@ -26,9 +26,6 @@ struct ChromeActions {
     std::function<void()> on_reveal_in_explorer;
     std::function<void()> on_toggle_theme;
     std::function<void(bool)> on_toggle_always_on_top;
-    std::function<void()> on_minimize;
-    std::function<void()> on_maximize_toggle;
-    std::function<void()> on_close;
 };
 
 struct ChromeSnapshot {
@@ -41,7 +38,6 @@ struct ChromeSnapshot {
     bool can_rotate{false};
     bool info_open{false};
     bool is_fullscreen{false};
-    bool is_maximized{false};
     bool is_dark{true};
     bool always_on_top{false};
 };

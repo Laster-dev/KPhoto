@@ -10,17 +10,7 @@ namespace {
 constexpr float kBarHeight = 44.0f;
 constexpr float kIconBtnSz = 32.0f;
 constexpr float kIconGlyphSz = 16.0f;
-constexpr float kCaptionBtnW = 46.0f;
-
-// Crisp 24x24 Windows 11 caption button paths (Minimize, Maximize, Restore, Close)
-constexpr const char* kPathWinMin =
-    "M5 12.25a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H5.75a.75.75 0 0 1-.75-.75Z";
-constexpr const char* kPathWinMax =
-    "M6.5 5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19h11a1.5 1.5 0 0 0 1.5-1.5v-11A1.5 1.5 0 0 0 17.5 5h-11Zm0 1.5h11v11h-11v-11Z";
-constexpr const char* kPathWinRestore =
-    "M8.5 5A1.5 1.5 0 0 0 7 6.5V7h-.5A1.5 1.5 0 0 0 5 8.5v9A1.5 1.5 0 0 0 6.5 19h9a1.5 1.5 0 0 0 1.5-1.5V17h.5a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 17.5 5h-9Zm0 1.5h9v9H17v-7A1.5 1.5 0 0 0 15.5 7h-7v-.5Zm-2 2h9v9h-9v-9Z";
-constexpr const char* kPathWinClose =
-    "M6.22 6.22a.75.75 0 0 1 1.06 0L12 10.94l4.72-4.72a.75.75 0 1 1 1.06 1.06L13.06 12l4.72 4.72a.75.75 0 1 1-1.06 1.06L12 13.06l-4.72 4.72a.75.75 0 0 1-1.06-1.06L10.94 12 6.22 7.28a.75.75 0 0 1 0-1.06Z";
+constexpr float kNativeCaptionReservedW = 138.0f; // 3 x 46px native KerneTile caption buttons
 
 // Small crisp 24x24 chevron-down & dimensions glyph
 constexpr const char* kPathChevronDown =
@@ -40,9 +30,6 @@ enum TopBtnId {
     kTopRotateRight,
     kTopRotateLeft,
     kTopMore,
-    kTopMinimize,
-    kTopMaximize,
-    kTopClose,
 };
 
 enum BottomBtnId {
@@ -79,7 +66,6 @@ void RenderPhotoTopBar::perform_layout() {
 
 void RenderPhotoTopBar::rebuild_layout() {
     m_btns.clear();
-    const float w = size().x;
     const float y = std::round((kBarHeight - kIconBtnSz) * 0.5f);
     float x = 10.0f;
 
@@ -108,20 +94,6 @@ void RenderPhotoTopBar::rebuild_layout() {
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
         "", kPathMoreDots, false, false, kTopMore
-    });
-
-    // 3. Integrated Windows 11 caption buttons on far right: [-] [□] [×]
-    m_btns.push_back(Btn{
-        ktui::Rect::from_xywh(w - kCaptionBtnW * 3.0f, 0.0f, kCaptionBtnW, kBarHeight),
-        "", kPathWinMin, false, false, kTopMinimize
-    });
-    m_btns.push_back(Btn{
-        ktui::Rect::from_xywh(w - kCaptionBtnW * 2.0f, 0.0f, kCaptionBtnW, kBarHeight),
-        "", m_snap.is_maximized ? kPathWinRestore : kPathWinMax, false, false, kTopMaximize
-    });
-    m_btns.push_back(Btn{
-        ktui::Rect::from_xywh(w - kCaptionBtnW, 0.0f, kCaptionBtnW, kBarHeight),
-        "", kPathWinClose, false, false, kTopClose
     });
 }
 
@@ -167,26 +139,14 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.03f};
 
     float left_end = 10.0f;
-    const float right_start = sz.x - kCaptionBtnW * 3.0f;
+    const float right_start = sz.x - kNativeCaptionReservedW;
     for (int i = 0; i < static_cast<int>(m_btns.size()); ++i) {
         const auto& b = m_btns[static_cast<size_t>(i)];
-        const bool is_caption_btn = (b.id == kTopMinimize || b.id == kTopMaximize || b.id == kTopClose);
-        if (!is_caption_btn) {
-            left_end = std::max(left_end, b.rect.max_x);
-        }
+        left_end = std::max(left_end, b.rect.max_x);
         const bool hov = (!b.disabled && m_hovered == i);
         const bool prs = (!b.disabled && m_pressed == i);
 
-        if (b.id == kTopClose) {
-            if (prs) {
-                ctx.draw_rect(b.rect, ktui::Color{0.77f, 0.17f, 0.11f, 0.85f}, 0.0f, 0.0f);
-            } else if (hov) {
-                ctx.draw_rect(b.rect, ktui::Color{0.77f, 0.17f, 0.11f, 1.0f}, 0.0f, 0.0f);
-            }
-        } else if (is_caption_btn) {
-            if (prs) ctx.draw_rect(b.rect, icon_prs, 0.0f, 0.0f);
-            else if (hov) ctx.draw_rect(b.rect, icon_hov, 0.0f, 0.0f);
-        } else if (b.primary_pill) {
+        if (b.primary_pill) {
             const ktui::Color bg = prs ? pill_prs : (hov ? pill_hov : pill_bg);
             ctx.draw_rect(b.rect, bg, 6.0f, 0.0f);
             ctx.draw_rect(b.rect, pill_border, 6.0f, 1.0f);
@@ -196,9 +156,7 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
             ctx.draw_rect(b.rect, icon_hov, 6.0f, 0.0f);
         }
 
-        const ktui::Color fg = (b.id == kTopClose && (hov || prs))
-            ? ktui::Color{1.0f, 1.0f, 1.0f, 1.0f}
-            : (b.disabled ? fg_dis : fg_norm);
+        const ktui::Color fg = b.disabled ? fg_dis : fg_norm;
         if (b.primary_pill && !b.label.empty()) {
             const ktui::Rect ir = ktui::Rect::from_xywh(
                 std::round(b.rect.min_x + 11.0f),
@@ -211,11 +169,10 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
                                        std::round(b.rect.min_y + (b.rect.height() - ts.y) * 0.5f)},
                           13.0f, fg);
         } else if (b.svg) {
-            const float gsz = is_caption_btn ? 13.0f : kIconGlyphSz;
             const ktui::Rect ir = ktui::Rect::from_xywh(
-                std::round(b.rect.min_x + (b.rect.width() - gsz) * 0.5f),
-                std::round(b.rect.min_y + (b.rect.height() - gsz) * 0.5f),
-                gsz, gsz);
+                std::round(b.rect.min_x + (b.rect.width() - kIconGlyphSz) * 0.5f),
+                std::round(b.rect.min_y + (b.rect.height() - kIconGlyphSz) * 0.5f),
+                kIconGlyphSz, kIconGlyphSz);
             ktui::SvgEngine::draw_svg_path(ctx, b.svg, 24.0f, 24.0f, ir, fg);
         }
     }
@@ -311,9 +268,6 @@ void RenderPhotoTopBar::trigger(int id, const ktui::Rect& rect) {
         case kTopRotateRight: if (m_actions.on_rotate_right) m_actions.on_rotate_right(); break;
         case kTopRotateLeft:  if (m_actions.on_rotate_left) m_actions.on_rotate_left(); break;
         case kTopMore:        open_more_menu(rect); break;
-        case kTopMinimize:    if (m_actions.on_minimize) m_actions.on_minimize(); break;
-        case kTopMaximize:    if (m_actions.on_maximize_toggle) m_actions.on_maximize_toggle(); break;
-        case kTopClose:       if (m_actions.on_close) m_actions.on_close(); break;
         default: break;
     }
 }

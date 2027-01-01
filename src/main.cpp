@@ -114,12 +114,14 @@ int main(int argc, char** argv) {
     desc.size = {1120.0f, 720.0f};
     desc.min_size = {600.0f, 400.0f};
     desc.decorated = false;
-    desc.custom_titlebar = false; // Completely remove built-in titlebar for unified Win11 Photos chrome
+    desc.custom_titlebar = true;
 
     auto win = app.create_window(desc);
     if (!win) return 1;
 
     win->set_backdrop(ktui::WindowBackdrop::Mica);
+    win->titlebar().set_height(44.0f);
+    win->set_extends_content_into_titlebar(true); // Keep native KerneTile - □ × & Snap Layouts, extend content to y=0
 
     kphoto::CodecRegistry codecs;
     kphoto::FolderNavigator navigator;
@@ -251,55 +253,22 @@ int main(int argc, char** argv) {
         win->set_always_on_top(on);
         sync_chrome();
     };
-    actions.on_minimize = [&]() { win->minimize(); };
-    actions.on_maximize_toggle = [&]() {
-        if (win->is_maximized()) {
-            win->restore();
-            snap.is_maximized = false;
-            snap.is_fullscreen = false;
-        } else {
-            win->maximize();
-            snap.is_maximized = true;
-            snap.is_fullscreen = true;
-        }
-        sync_chrome();
-    };
-    actions.on_close = [&]() { win->close(); };
 
     top_bar = std::make_shared<kphoto::RenderPhotoTopBar>(actions);
     bottom_bar = std::make_shared<kphoto::RenderPhotoBottomBar>(actions);
     top_bar->update(snap);
     bottom_bar->update(snap);
 
-    // Sync maximize icon when OS Aero-Snap / double-click caption changes window state
     win->on_resize([&](ktui::Vec2) {
         const bool m = win->is_maximized();
-        if (snap.is_maximized != m) {
-            snap.is_maximized = m;
+        if (snap.is_fullscreen != m) {
             snap.is_fullscreen = m;
             sync_chrome();
         }
     });
 
-    // Native OS drag (Caption) + 8-edge resize borders while keeping all top-bar buttons interactive
-    win->set_custom_hit_test([w = win.get(), top_bar](ktui::PointF p) -> ktui::TitlebarHitTest {
-        const ktui::Vec2 sz = w->size();
-        const bool maxd = w->is_maximized();
-        if (!maxd && w->is_resizable()) {
-            constexpr float kEdge = 6.0f;
-            const bool L = p.x < kEdge;
-            const bool R = p.x >= sz.x - kEdge;
-            const bool T = p.y < kEdge;
-            const bool B = p.y >= sz.y - kEdge;
-            if (T && L) return ktui::TitlebarHitTest::BorderTopLeft;
-            if (T && R) return ktui::TitlebarHitTest::BorderTopRight;
-            if (B && L) return ktui::TitlebarHitTest::BorderBottomLeft;
-            if (B && R) return ktui::TitlebarHitTest::BorderBottomRight;
-            if (L) return ktui::TitlebarHitTest::BorderLeft;
-            if (R) return ktui::TitlebarHitTest::BorderRight;
-            if (T) return ktui::TitlebarHitTest::BorderTop;
-            if (B) return ktui::TitlebarHitTest::BorderBottom;
-        }
+    // Native caption drag over empty top bar area; native - □ × and resize borders are handled by KerneTile
+    win->set_custom_hit_test([top_bar](ktui::PointF p) -> ktui::TitlebarHitTest {
         if (p.y >= 0.0f && p.y < 44.0f) {
             if (top_bar && top_bar->is_interactive_at(p)) {
                 return ktui::TitlebarHitTest::Client;

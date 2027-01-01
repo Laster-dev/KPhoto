@@ -36,6 +36,8 @@ public:
     uint64_t request_load(const std::string& path,
                           bool rescan_folder,
                           bool loop_navigation,
+                          FolderSortBy sort_by,
+                          bool sort_asc,
                           const std::string& preload_next = {},
                           const std::string& preload_prev = {});
 
@@ -52,6 +54,8 @@ private:
         std::string path;
         bool rescan_folder{false};
         bool loop_navigation{true};
+        FolderSortBy sort_by{FolderSortBy::Name};
+        bool sort_asc{true};
         std::string preload_next;
         std::string preload_prev;
     };

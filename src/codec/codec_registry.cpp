@@ -711,6 +711,40 @@ std::shared_ptr<ktui::ImageBuffer> flip_image(const ktui::ImageBuffer& src, bool
     return ktui::ImageBuffer::from_rgba8(dw, dh, std::move(flipped));
 }
 
+std::shared_ptr<ktui::ImageBuffer> crop_image(const ktui::ImageBuffer& src,
+                                              uint32_t x, uint32_t y,
+                                              uint32_t w, uint32_t h) {
+    if (!src.valid() || src.width == 0 || src.height == 0) return nullptr;
+    if (x >= src.width || y >= src.height) return nullptr;
+    const uint32_t cw = std::min(w, src.width - x);
+    const uint32_t ch = std::min(h, src.height - y);
+    if (cw == 0 || ch == 0) return nullptr;
+
+    auto crop_plane = [&](const uint8_t* spx) -> std::vector<uint8_t> {
+        std::vector<uint8_t> dst(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u);
+        const size_t row_bytes = static_cast<size_t>(cw) * 4u;
+        for (uint32_t row = 0; row < ch; ++row) {
+            const uint8_t* srow = spx + (static_cast<size_t>(y + row) * src.width + x) * 4u;
+            std::memcpy(dst.data() + static_cast<size_t>(row) * row_bytes, srow, row_bytes);
+        }
+        return dst;
+    };
+
+    if (!src.frames.empty()) {
+        std::vector<ktui::ImageFrame> frames;
+        frames.reserve(src.frames.size());
+        for (const auto& fr : src.frames) {
+            ktui::ImageFrame out_fr{};
+            out_fr.delay_ms = fr.delay_ms;
+            out_fr.pixels = crop_plane(fr.pixels.data());
+            frames.push_back(std::move(out_fr));
+        }
+        return ktui::ImageBuffer::from_frames(cw, ch, std::move(frames));
+    }
+
+    return ktui::ImageBuffer::from_rgba8(cw, ch, crop_plane(src.pixels.data()));
+}
+
 // ==================== CodecRegistry ====================
 CodecRegistry::CodecRegistry() {
     register_codec(create_jpeg_turbo_codec());

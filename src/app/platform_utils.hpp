@@ -24,6 +24,9 @@ void reveal_file_in_os(const std::string& utf8_path);
 // Moves the given UTF-8 file path to the OS Recycle Bin / Trash.
 [[nodiscard]] bool move_file_to_recycle_bin(const std::string& utf8_path);
 
+// Renames a file on disk (UTF-8 paths, cross-platform). Returns false if target exists or fails.
+[[nodiscard]] bool rename_file_utf8(const std::string& old_utf8_path, const std::string& new_utf8_path);
+
 // Extracts the first command-line file argument as UTF-8.
 [[nodiscard]] std::string get_startup_file_arg(int argc, char** argv);
 

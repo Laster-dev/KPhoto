@@ -35,6 +35,14 @@ public:
     void set_on_edge_hover(std::function<void(bool near_bottom)> cb) { m_on_edge_hover = std::move(cb); }
     void set_on_navigate_step(std::function<void(int delta)> cb) { m_on_navigate_step = std::move(cb); }
     void set_on_context_menu(std::function<void(ktui::PointF local_pos)> cb) { m_on_context_menu = std::move(cb); }
+    void set_on_anim_state_changed(std::function<void()> cb) { m_on_anim_state_changed = std::move(cb); }
+    void set_on_eyedropper_hover(
+        std::function<void(bool valid, uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a)> cb) {
+        m_on_eyedropper_hover = std::move(cb);
+    }
+    void set_on_eyedropper_pick(std::function<void(const std::string& hex)> cb) {
+        m_on_eyedropper_pick = std::move(cb);
+    }
 
     void set_transparent_bg_style(TransparentBgStyle style);
     void set_wheel_behavior(WheelBehavior behavior) noexcept { m_wheel_behavior = behavior; }
@@ -51,6 +59,26 @@ public:
     bool set_page(size_t page_index);
     bool step_page(int delta);
 
+    // Animated image playback controls
+    void toggle_anim_paused();
+    void step_anim_frame(int delta);
+    void cycle_anim_speed();
+    [[nodiscard]] bool is_anim_paused() const noexcept { return m_anim_paused; }
+    [[nodiscard]] float anim_speed() const noexcept { return m_anim_speed; }
+    [[nodiscard]] size_t current_anim_frame() const noexcept { return m_anim_frame_idx; }
+    [[nodiscard]] size_t total_anim_frames() const noexcept;
+
+    // Pixel eyedropper
+    void set_eyedropper_active(bool active);
+    [[nodiscard]] bool is_eyedropper_active() const noexcept { return m_eyedropper_active; }
+
+    // Interactive crop
+    void set_crop_mode(bool active);
+    [[nodiscard]] bool is_crop_mode() const noexcept { return m_crop_active; }
+    void set_crop_aspect(float aspect);
+    [[nodiscard]] float crop_aspect() const noexcept { return m_crop_aspect; }
+    bool apply_crop();
+
     [[nodiscard]] float current_zoom_percent() const noexcept;
 
     void perform_layout() override;
@@ -64,6 +92,12 @@ public:
 private:
     [[nodiscard]] float compute_fit_scale() const noexcept;
     [[nodiscard]] float effective_scale() const noexcept;
+    [[nodiscard]] ktui::Rect image_display_rect() const noexcept;
+    [[nodiscard]] bool sample_pixel_at(ktui::PointF local_pos,
+                                       uint32_t& out_x, uint32_t& out_y,
+                                       uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) const noexcept;
+    [[nodiscard]] ktui::PointF canvas_to_image_px(ktui::PointF local_pos) const noexcept;
+    void update_crop_rect_from_drag(ktui::PointF cur_px) noexcept;
     void zoom_at_point(float target_scale, ktui::PointF local_anchor);
     void clamp_pan() noexcept;
     void notify_zoom();
@@ -81,14 +115,32 @@ private:
     ktui::PointF m_drag_last{0.0f, 0.0f};
     uint64_t m_last_click_ms{0};
     ktui::PointF m_last_click_pos{0.0f, 0.0f};
-    size_t m_last_anim_frame{0};
+
+    // Animation playback state
+    size_t m_anim_frame_idx{0};
     uint32_t m_anim_revision{0};
+    bool m_anim_paused{false};
+    float m_anim_speed{1.0f};
+    double m_anim_accum_ms{0.0};
+    std::chrono::steady_clock::time_point m_anim_last_tick{};
+
+    // Eyedropper & crop state
+    bool m_eyedropper_active{false};
+    bool m_crop_active{false};
+    bool m_crop_dragging{false};
+    bool m_crop_has_rect{false};
+    float m_crop_aspect{0.0f};
+    ktui::PointF m_crop_anchor_px{0.0f, 0.0f};
+    ktui::Rect m_crop_rect_px{};
 
     std::function<void(float)> m_on_zoom_changed;
     std::function<void()> m_on_open_requested;
     std::function<void(bool)> m_on_edge_hover;
     std::function<void(int)> m_on_navigate_step;
     std::function<void(ktui::PointF)> m_on_context_menu;
+    std::function<void()> m_on_anim_state_changed;
+    std::function<void(bool, uint32_t, uint32_t, uint8_t, uint8_t, uint8_t, uint8_t)> m_on_eyedropper_hover;
+    std::function<void(const std::string&)> m_on_eyedropper_pick;
     TransparentBgStyle m_transparent_bg{TransparentBgStyle::Checkerboard};
     WheelBehavior m_wheel_behavior{WheelBehavior::Zoom};
     bool m_upscale_small_images{false};

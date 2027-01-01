@@ -40,8 +40,16 @@ private:
     void open_canvas_context_menu(ktui::PointF local_pos);
     void step_tiff_page(int delta);
     void delete_current_file();
+    void apply_folder_sort();
+    void update_anim_readout();
+    void toggle_eyedropper();
+    void toggle_crop_mode();
+    void apply_active_crop();
+    void trigger_rename_dialog();
     void close_info_dialog();
     void toggle_info_dialog(bool open);
+    void close_shortcuts_dialog();
+    void toggle_shortcuts_dialog();
     void set_fullscreen(bool on);
     void set_settings_page(bool open);
 
@@ -74,6 +82,8 @@ private:
     ktui::State<bool> m_filmstrip_revealed{false};
     ktui::State<bool> m_filmstrip_handle_visible{false};
     uint64_t m_info_dialog_overlay_id{0};
+    uint64_t m_shortcuts_dialog_overlay_id{0};
+    uint64_t m_rename_dialog_overlay_id{0};
 
     std::shared_ptr<RenderPhotoCanvas> m_canvas;
     std::unique_ptr<PhotoFilmstrip> m_filmstrip;

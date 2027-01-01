@@ -25,6 +25,10 @@ enum BottomBtnId {
     kBotNext,
     kBotPrevPage,
     kBotNextPage,
+    kBotAnimPrev,
+    kBotAnimPlay,
+    kBotAnimNext,
+    kBotAnimSpeed,
     kBotInfo,
     kBotFilmstrip,
     kBotFit,
@@ -254,6 +258,27 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
     }
     items.push_back(ktui::MenuFlyoutItem("最近打开")
         .sub_items(std::move(recent_sub)));
+
+    // Sort submenu
+    {
+        auto mark = [](bool active, const char* label) -> std::string {
+            return active ? (std::string("✓ ") + label) : std::string(label);
+        };
+        std::vector<ktui::MenuFlyoutItem> sort_sub;
+        sort_sub.push_back(ktui::MenuFlyoutItem(mark(m_snap.sort_by == 0, "按文件名"))
+            .on_click([cb = m_actions.on_set_sort, asc = m_snap.sort_asc]() { if (cb) cb(0, asc); }));
+        sort_sub.push_back(ktui::MenuFlyoutItem(mark(m_snap.sort_by == 1, "按修改时间"))
+            .on_click([cb = m_actions.on_set_sort, asc = m_snap.sort_asc]() { if (cb) cb(1, asc); }));
+        sort_sub.push_back(ktui::MenuFlyoutItem(mark(m_snap.sort_by == 2, "按文件大小"))
+            .on_click([cb = m_actions.on_set_sort, asc = m_snap.sort_asc]() { if (cb) cb(2, asc); }));
+        sort_sub.push_back(ktui::MenuFlyoutItem::separator());
+        sort_sub.push_back(ktui::MenuFlyoutItem(mark(m_snap.sort_asc, "升序"))
+            .on_click([cb = m_actions.on_set_sort, by = m_snap.sort_by]() { if (cb) cb(by, true); }));
+        sort_sub.push_back(ktui::MenuFlyoutItem(mark(!m_snap.sort_asc, "降序"))
+            .on_click([cb = m_actions.on_set_sort, by = m_snap.sort_by]() { if (cb) cb(by, false); }));
+        items.push_back(ktui::MenuFlyoutItem("排序方式")
+            .sub_items(std::move(sort_sub)));
+    }
     items.push_back(ktui::MenuFlyoutItem::separator());
 
     items.push_back(ktui::MenuFlyoutItem(m_snap.slideshow_active ? "停止幻灯片" : "幻灯片播放")
@@ -265,6 +290,34 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .disabled(no_rot)
         .on_click([cb = m_actions.on_save_as]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem(m_snap.eyedropper_active ? "✓ 像素吸管" : "像素吸管")
+        .shortcut("K")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_toggle_eyedropper]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem(m_snap.crop_active ? "退出裁剪" : "框选裁剪")
+        .shortcut("X")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_toggle_crop]() { if (cb) cb(); }));
+    if (m_snap.crop_active) {
+        items.push_back(ktui::MenuFlyoutItem("应用裁剪")
+            .shortcut("Enter")
+            .on_click([cb = m_actions.on_apply_crop]() { if (cb) cb(); }));
+        auto aspect_mark = [a = m_snap.crop_aspect](float target, const char* lbl) -> std::string {
+            const bool eq = (target == 0.0f) ? (a <= 0.01f) : (std::abs(a - target) < 0.02f);
+            return eq ? (std::string("✓ ") + lbl) : std::string(lbl);
+        };
+        std::vector<ktui::MenuFlyoutItem> aspect_sub;
+        aspect_sub.push_back(ktui::MenuFlyoutItem(aspect_mark(0.0f, "自由比例"))
+            .on_click([cb = m_actions.on_set_crop_aspect]() { if (cb) cb(0.0f); }));
+        aspect_sub.push_back(ktui::MenuFlyoutItem(aspect_mark(1.0f, "1:1 正方形"))
+            .on_click([cb = m_actions.on_set_crop_aspect]() { if (cb) cb(1.0f); }));
+        aspect_sub.push_back(ktui::MenuFlyoutItem(aspect_mark(16.0f / 9.0f, "16:9 宽屏"))
+            .on_click([cb = m_actions.on_set_crop_aspect]() { if (cb) cb(16.0f / 9.0f); }));
+        aspect_sub.push_back(ktui::MenuFlyoutItem(aspect_mark(4.0f / 3.0f, "4:3 标准"))
+            .on_click([cb = m_actions.on_set_crop_aspect]() { if (cb) cb(4.0f / 3.0f); }));
+        items.push_back(ktui::MenuFlyoutItem("裁剪比例")
+            .sub_items(std::move(aspect_sub)));
+    }
     items.push_back(ktui::MenuFlyoutItem("水平翻转")
         .shortcut("H")
         .disabled(no_rot)
@@ -295,11 +348,18 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
     items.push_back(ktui::MenuFlyoutItem("设为桌面壁纸")
         .disabled(no_rot)
         .on_click([cb = m_actions.on_set_wallpaper]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("重命名...")
+        .shortcut("F2")
+        .disabled(no_img)
+        .on_click([cb = m_actions.on_rename_file]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("移至回收站")
         .shortcut("Delete")
         .disabled(no_img)
         .on_click([cb = m_actions.on_delete_file]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem("快捷键一览")
+        .shortcut("F1")
+        .on_click([cb = m_actions.on_show_shortcuts]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("设置")
         .svg(icons::kPathSettings)
         .shortcut("Ctrl+,")
@@ -459,7 +519,7 @@ void RenderPhotoBottomBar::rebuild_layout() {
         "", icons::kSvgActualSize, false, false, false, false, !m_snap.has_image, kBotActual
     });
 
-    // Multi-page TIFF pager ([<] 第 1/5 页 [>]) to the left of [1:1] when active
+    // Multi-page TIFF pager or Animated playback controls to the left of [1:1] when active
     m_show_page_controls = false;
     if (m_snap.is_multipage && !m_snap.page_text.empty()) {
         const float text_w = ktui::TextMeasure::measure(m_snap.page_text, 12.0f).x;
@@ -479,6 +539,34 @@ void RenderPhotoBottomBar::rebuild_layout() {
             m_btns.push_back(Btn{
                 ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
                 "", icons::kSvgPrev, false, false, false, false, false, kBotPrevPage
+            });
+        }
+    } else if (m_snap.is_animated && !m_snap.anim_text.empty()) {
+        const float speed_w = std::max(72.0f, ktui::TextMeasure::measure(m_snap.anim_text, 12.0f).x + 16.0f);
+        const float play_w = 28.0f;
+        const float ctrl_w = kIconBtnSz + 2.0f + play_w + 2.0f + kIconBtnSz + 6.0f + speed_w;
+        const float center_end = cx0 + center_w;
+        if (rx - 12.0f - ctrl_w > center_end + 12.0f) {
+            rx -= 12.0f;
+            rx -= speed_w;
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, pill_y, speed_w, pill_h),
+                m_snap.anim_text, nullptr, true, false, false, false, false, kBotAnimSpeed
+            });
+            rx -= (6.0f + kIconBtnSz);
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
+                "", icons::kSvgNext, false, false, false, false, false, kBotAnimNext
+            });
+            rx -= (2.0f + play_w);
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, pill_y, play_w, pill_h),
+                m_snap.anim_paused ? "▶" : "⏸", nullptr, true, false, true, m_snap.anim_paused, false, kBotAnimPlay
+            });
+            rx -= (2.0f + kIconBtnSz);
+            m_btns.push_back(Btn{
+                ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
+                "", icons::kSvgPrev, false, false, false, false, false, kBotAnimPrev
             });
         }
     }
@@ -518,8 +606,13 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.11f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.08f};
 
-    // Left dimensions readout (e.g. [icon] 800 × 450)
-    if (!m_snap.dimensions_text.empty()) {
+    // Left readout: eyedropper color readout (when active) or dimensions (e.g. [icon] 800 × 450)
+    if (m_snap.eyedropper_active && !m_snap.eyedropper_text.empty()) {
+        const ktui::Vec2 es = ktui::TextMeasure::measure(m_snap.eyedropper_text, 12.0f);
+        ctx.draw_text(m_snap.eyedropper_text,
+                      ktui::PointF{m_dims_x, std::round((sz.y - es.y) * 0.5f)},
+                      12.0f, fg_norm);
+    } else if (!m_snap.dimensions_text.empty()) {
         const ktui::Rect dr = ktui::Rect::from_xywh(
             m_dims_x, std::round((sz.y - 15.0f) * 0.5f), 15.0f, 15.0f);
         ktui::SvgEngine::draw_svg_xml(ctx, icons::kSvgDimensions, dr, fg_muted);
@@ -552,7 +645,9 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
         const ktui::Color fg = b.disabled ? fg_dis : fg_norm;
         if (b.pill) {
             const ktui::Vec2 ls = ktui::TextMeasure::measure(b.label, 12.0f);
-            const float tx = std::round(b.rect.min_x + 10.0f);
+            const float tx = b.chevron
+                ? std::round(b.rect.min_x + 10.0f)
+                : std::round(b.rect.min_x + (b.rect.width() - ls.x) * 0.5f);
             const float ty = std::round(b.rect.min_y + (b.rect.height() - ls.y) * 0.5f);
             ctx.draw_text(b.label, ktui::PointF{tx, ty}, 12.0f, fg);
             if (b.chevron) {
@@ -612,6 +707,10 @@ void RenderPhotoBottomBar::trigger(int id, const ktui::Rect& rect) {
         case kBotNext:       if (m_actions.on_next) m_actions.on_next(); break;
         case kBotPrevPage:   if (m_actions.on_prev_page) m_actions.on_prev_page(); break;
         case kBotNextPage:   if (m_actions.on_next_page) m_actions.on_next_page(); break;
+        case kBotAnimPrev:   if (m_actions.on_prev_anim_frame) m_actions.on_prev_anim_frame(); break;
+        case kBotAnimPlay:   if (m_actions.on_toggle_anim_play) m_actions.on_toggle_anim_play(); break;
+        case kBotAnimNext:   if (m_actions.on_next_anim_frame) m_actions.on_next_anim_frame(); break;
+        case kBotAnimSpeed:  if (m_actions.on_cycle_anim_speed) m_actions.on_cycle_anim_speed(); break;
         case kBotInfo:       if (m_actions.on_toggle_info) m_actions.on_toggle_info(!m_snap.info_open); break;
         case kBotFilmstrip:  if (m_actions.on_toggle_filmstrip) m_actions.on_toggle_filmstrip(!m_snap.filmstrip_open); break;
         case kBotFit:        if (m_actions.on_zoom_fit) m_actions.on_zoom_fit(); break;

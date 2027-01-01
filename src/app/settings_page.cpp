@@ -327,6 +327,29 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
             }));
 
         cards.push_back(make_combo_card(
+            "目录排序方式", "控制同一文件夹内图片与缩略图胶片条的排列依据",
+            {
+                ktui::ComboBoxItem("文件名（自然排序）"),
+                ktui::ComboBoxItem("修改时间"),
+                ktui::ComboBoxItem("文件大小")
+            },
+            state.folder_sort_by,
+            [&state](int) {
+                if (state.on_folder_sort_changed) state.on_folder_sort_changed();
+            }));
+
+        cards.push_back(make_combo_card(
+            "目录排序方向", "选择升序（A→Z / 旧→新 / 小→大）或降序排列",
+            {
+                ktui::ComboBoxItem("降序"),
+                ktui::ComboBoxItem("升序")
+            },
+            state.folder_sort_asc,
+            [&state](int) {
+                if (state.on_folder_sort_changed) state.on_folder_sort_changed();
+            }));
+
+        cards.push_back(make_combo_card(
             "缩略图胶片条模式", "自动隐藏：鼠标靠近边缘延迟滑入，离开缓冲收起且不占空间；常驻停靠：固定占边不遮挡图片（快捷键 T 开关）",
             {
                 ktui::ComboBoxItem("自动隐藏（悬浮）"),

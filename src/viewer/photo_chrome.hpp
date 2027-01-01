@@ -36,7 +36,18 @@ struct ChromeActions {
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
     std::function<void()> on_set_wallpaper;
+    std::function<void()> on_rename_file;
     std::function<void()> on_delete_file;
+    std::function<void(int by, bool asc)> on_set_sort;
+    std::function<void()> on_toggle_eyedropper;
+    std::function<void()> on_toggle_crop;
+    std::function<void(float)> on_set_crop_aspect;
+    std::function<void()> on_apply_crop;
+    std::function<void()> on_toggle_anim_play;
+    std::function<void()> on_prev_anim_frame;
+    std::function<void()> on_next_anim_frame;
+    std::function<void()> on_cycle_anim_speed;
+    std::function<void()> on_show_shortcuts;
     std::function<void()> on_open_settings;
     std::function<void()> on_close_settings;
 };
@@ -46,11 +57,20 @@ struct ChromeSnapshot {
     std::string dimensions_text;   // e.g. "1920 × 1080"
     std::string index_text;        // e.g. "3 / 18"
     std::string page_text;         // e.g. "第 1 / 5 页" (for multi-page TIFF)
+    std::string anim_text;         // e.g. "帧 3/24 · 1x"
+    std::string eyedropper_text;   // e.g. "(120, 45) #1E2430"
     std::string zoom_text{"100%"};
+    int sort_by{0};
+    bool sort_asc{true};
     bool has_image{false};
     bool can_navigate{false};
     bool can_rotate{false};
     bool is_multipage{false};
+    bool is_animated{false};
+    bool anim_paused{false};
+    bool eyedropper_active{false};
+    bool crop_active{false};
+    float crop_aspect{0.0f};
     bool info_open{false};
     bool filmstrip_open{true};
     bool is_fullscreen{false};

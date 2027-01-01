@@ -707,6 +707,41 @@ void test_heif_avif_support() {
 }
 #endif
 
+void test_crop_image() {
+    auto src = std::make_shared<ktui::ImageBuffer>();
+    src->width = 4;
+    src->height = 4;
+    src->pixels.resize(4u * 4u * 4u);
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 4; ++x) {
+            const size_t off = (static_cast<size_t>(y) * 4u + x) * 4u;
+            src->pixels[off + 0] = static_cast<uint8_t>(x * 50u);
+            src->pixels[off + 1] = static_cast<uint8_t>(y * 60u);
+            src->pixels[off + 2] = static_cast<uint8_t>(x + y);
+            src->pixels[off + 3] = 255u;
+        }
+    }
+
+    auto cropped = kphoto::crop_image(*src, 1, 2, 2, 2);
+    CHECK(cropped && cropped->valid() && cropped->width == 2 && cropped->height == 2,
+          "crop_image produced 2x2 buffer");
+    if (cropped && cropped->valid()) {
+        // (0,0) in cropped == (1,2) in src -> R=50, G=120, B=3
+        CHECK(cropped->pixels[0] == 50 && cropped->pixels[1] == 120 && cropped->pixels[2] == 3,
+              "crop_image top-left pixel matches (1,2)");
+        // (1,1) in cropped == (2,3) in src -> R=100, G=180, B=5
+        const size_t br = (1u * 2u + 1u) * 4u;
+        CHECK(cropped->pixels[br + 0] == 100 && cropped->pixels[br + 1] == 180 && cropped->pixels[br + 2] == 5,
+              "crop_image bottom-right pixel matches (2,3)");
+    }
+
+    // Out-of-bounds clamping
+    auto clamped = kphoto::crop_image(*src, 3, 3, 10, 10);
+    CHECK(clamped && clamped->valid() && clamped->width == 1 && clamped->height == 1,
+          "crop_image clamps rect to image bounds");
+    std::printf("[PASS] crop_image static & bounds clamping\n");
+}
+
 } // namespace
 
 int main() {
@@ -719,6 +754,7 @@ int main() {
     test_icc_color_management(codecs);
     test_tga_pnm_hdr_psd_dds(codecs);
     test_flip_image();
+    test_crop_image();
     test_image_encoder_roundtrip(codecs);
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();

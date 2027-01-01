@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace kphoto {
 
@@ -16,6 +17,27 @@ constexpr float kFitMargin = 24.0f;
 
 RenderPhotoCanvas::RenderPhotoCanvas() {
     cursor_shape = ktui::CursorShape::Arrow;
+    on_pointer_hover = [this](ktui::PointerEvent& ev) {
+        if (m_fullscreen_mode && m_on_edge_hover) {
+            const float h = size().y;
+            const bool near_bot = (h > 80.0f && ev.local_position.y >= h - 56.0f);
+            if (near_bot != m_edge_bottom_active) {
+                m_edge_bottom_active = near_bot;
+                m_on_edge_hover(near_bot);
+            }
+        }
+        if (m_eyedropper_active && m_on_eyedropper_hover) {
+            uint32_t px = 0, py = 0;
+            uint8_t r = 0, g = 0, b = 0, a = 0;
+            const bool ok = sample_pixel_at(ev.local_position, px, py, r, g, b, a);
+            m_on_eyedropper_hover(ok, px, py, r, g, b, a);
+        }
+    };
+    on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (m_eyedropper_active && m_on_eyedropper_hover) {
+            m_on_eyedropper_hover(false, 0, 0, 0, 0, 0, 0);
+        }
+    };
 }
 
 void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
@@ -24,8 +46,16 @@ void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
     m_loading_name.clear();
     m_fit_mode = true;
     m_pan = {0.0f, 0.0f};
-    m_last_anim_frame = 0;
+    m_anim_frame_idx = 0;
     m_anim_revision = 0;
+    m_anim_paused = false;
+    m_anim_speed = 1.0f;
+    m_anim_accum_ms = 0.0;
+    m_anim_last_tick = std::chrono::steady_clock::now();
+    m_crop_active = false;
+    m_crop_dragging = false;
+    m_crop_has_rect = false;
+    cursor_shape = m_eyedropper_active ? ktui::CursorShape::Crosshair : ktui::CursorShape::Arrow;
     m_scale = compute_fit_scale();
     mark_needs_paint();
     notify_zoom();
@@ -178,8 +208,12 @@ void RenderPhotoCanvas::rotate_90(bool clockwise) {
     }
     m_image->original_width = m_image->buffer->width;
     m_image->original_height = m_image->buffer->height;
-    m_last_anim_frame = 0;
+    m_anim_frame_idx = 0;
     m_anim_revision = 0;
+    m_anim_accum_ms = 0.0;
+    m_crop_active = false;
+    m_crop_dragging = false;
+    m_crop_has_rect = false;
     if (m_fit_mode) {
         m_pan = {0.0f, 0.0f};
         m_scale = compute_fit_scale();
@@ -198,8 +232,9 @@ void RenderPhotoCanvas::flip(bool horizontal) {
     if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
         m_image->pages[m_image->current_page] = m_image->buffer;
     }
-    m_last_anim_frame = 0;
+    m_anim_frame_idx = 0;
     m_anim_revision = 0;
+    m_anim_accum_ms = 0.0;
     mark_needs_paint();
 }
 
@@ -213,8 +248,12 @@ bool RenderPhotoCanvas::set_page(size_t page_index) {
     m_image->buffer = page_buf;
     m_image->original_width = page_buf->width;
     m_image->original_height = page_buf->height;
-    m_last_anim_frame = 0;
+    m_anim_frame_idx = 0;
     m_anim_revision = 0;
+    m_anim_accum_ms = 0.0;
+    m_crop_active = false;
+    m_crop_dragging = false;
+    m_crop_has_rect = false;
     if (m_fit_mode) {
         m_pan = {0.0f, 0.0f};
         m_scale = compute_fit_scale();
@@ -233,19 +272,255 @@ bool RenderPhotoCanvas::step_page(int delta) {
     return set_page(static_cast<size_t>(next));
 }
 
+size_t RenderPhotoCanvas::total_anim_frames() const noexcept {
+    if (!m_image || !m_image->buffer || !m_image->buffer->is_animated()) return 0;
+    return m_image->buffer->frames.size();
+}
+
+void RenderPhotoCanvas::toggle_anim_paused() {
+    if (!m_image || !m_image->is_animated()) return;
+    m_anim_paused = !m_anim_paused;
+    m_anim_last_tick = std::chrono::steady_clock::now();
+    m_anim_accum_ms = 0.0;
+    if (m_on_anim_state_changed) m_on_anim_state_changed();
+}
+
+void RenderPhotoCanvas::step_anim_frame(int delta) {
+    if (!m_image || !m_image->buffer || !m_image->buffer->is_animated()) return;
+    const int n = static_cast<int>(m_image->buffer->frames.size());
+    if (n <= 1) return;
+    m_anim_paused = true;
+    m_anim_accum_ms = 0.0;
+    const int next = ((static_cast<int>(m_anim_frame_idx) + delta) % n + n) % n;
+    m_anim_frame_idx = static_cast<size_t>(next);
+    ++m_anim_revision;
+    mark_needs_paint();
+    if (m_on_anim_state_changed) m_on_anim_state_changed();
+}
+
+void RenderPhotoCanvas::cycle_anim_speed() {
+    if (!m_image || !m_image->is_animated()) return;
+    if (m_anim_speed < 0.75f) m_anim_speed = 1.0f;
+    else if (m_anim_speed < 1.5f) m_anim_speed = 2.0f;
+    else m_anim_speed = 0.5f;
+    if (m_on_anim_state_changed) m_on_anim_state_changed();
+}
+
+void RenderPhotoCanvas::set_eyedropper_active(bool active) {
+    if (active && (!m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer || !m_image->buffer->valid())) {
+        active = false;
+    }
+    if (m_eyedropper_active == active) return;
+    m_eyedropper_active = active;
+    if (active) {
+        m_crop_active = false;
+        m_crop_dragging = false;
+        m_crop_has_rect = false;
+    } else if (m_on_eyedropper_hover) {
+        m_on_eyedropper_hover(false, 0, 0, 0, 0, 0, 0);
+    }
+    cursor_shape = (m_eyedropper_active || m_crop_active) ? ktui::CursorShape::Crosshair : ktui::CursorShape::Arrow;
+    mark_needs_paint();
+}
+
+void RenderPhotoCanvas::set_crop_mode(bool active) {
+    if (active && (!m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer || !m_image->buffer->valid())) {
+        active = false;
+    }
+    if (m_crop_active == active) return;
+    m_crop_active = active;
+    m_crop_dragging = false;
+    if (active) {
+        if (m_eyedropper_active) set_eyedropper_active(false);
+        const float iw = static_cast<float>(m_image->original_width);
+        const float ih = static_cast<float>(m_image->original_height);
+        float cw = iw * 0.75f;
+        float ch = ih * 0.75f;
+        if (m_crop_aspect > 0.0f) {
+            if (cw / ch > m_crop_aspect) cw = ch * m_crop_aspect;
+            else ch = cw / m_crop_aspect;
+        }
+        const float x0 = std::floor((iw - cw) * 0.5f);
+        const float y0 = std::floor((ih - ch) * 0.5f);
+        m_crop_rect_px = ktui::Rect::from_xywh(x0, y0, std::max(2.0f, std::round(cw)), std::max(2.0f, std::round(ch)));
+        m_crop_has_rect = (iw >= 2.0f && ih >= 2.0f);
+    } else {
+        m_crop_has_rect = false;
+    }
+    cursor_shape = (m_crop_active || m_eyedropper_active) ? ktui::CursorShape::Crosshair : ktui::CursorShape::Arrow;
+    mark_needs_paint();
+}
+
+void RenderPhotoCanvas::set_crop_aspect(float aspect) {
+    m_crop_aspect = (aspect > 0.01f) ? aspect : 0.0f;
+    if (m_crop_active && m_crop_has_rect && m_crop_aspect > 0.0f && m_image && m_image->ok()) {
+        const float iw = static_cast<float>(m_image->original_width);
+        const float ih = static_cast<float>(m_image->original_height);
+        const float cx = (m_crop_rect_px.min_x + m_crop_rect_px.max_x) * 0.5f;
+        const float cy = (m_crop_rect_px.min_y + m_crop_rect_px.max_y) * 0.5f;
+        float cw = m_crop_rect_px.width();
+        float ch = m_crop_rect_px.height();
+        if (cw / std::max(1.0f, ch) > m_crop_aspect) cw = ch * m_crop_aspect;
+        else ch = cw / m_crop_aspect;
+        cw = std::clamp(cw, 2.0f, iw);
+        ch = std::clamp(ch, 2.0f, ih);
+        const float x0 = std::clamp(cx - cw * 0.5f, 0.0f, std::max(0.0f, iw - cw));
+        const float y0 = std::clamp(cy - ch * 0.5f, 0.0f, std::max(0.0f, ih - ch));
+        m_crop_rect_px = ktui::Rect::from_xywh(std::round(x0), std::round(y0), std::round(cw), std::round(ch));
+        mark_needs_paint();
+    }
+}
+
+bool RenderPhotoCanvas::apply_crop() {
+    if (!m_crop_active || !m_crop_has_rect || !m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer) {
+        return false;
+    }
+    const uint32_t x = static_cast<uint32_t>(std::max(0.0f, std::floor(m_crop_rect_px.min_x)));
+    const uint32_t y = static_cast<uint32_t>(std::max(0.0f, std::floor(m_crop_rect_px.min_y)));
+    const uint32_t w = static_cast<uint32_t>(std::max(1.0f, std::round(m_crop_rect_px.width())));
+    const uint32_t h = static_cast<uint32_t>(std::max(1.0f, std::round(m_crop_rect_px.height())));
+    auto cropped = crop_image(*m_image->buffer, x, y, w, h);
+    if (!cropped || !cropped->valid()) return false;
+
+    m_image->buffer = std::move(cropped);
+    if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
+        m_image->pages[m_image->current_page] = m_image->buffer;
+    }
+    m_image->original_width = m_image->buffer->width;
+    m_image->original_height = m_image->buffer->height;
+    m_anim_frame_idx = 0;
+    m_anim_revision = 0;
+    m_anim_accum_ms = 0.0;
+    m_crop_active = false;
+    m_crop_dragging = false;
+    m_crop_has_rect = false;
+    cursor_shape = ktui::CursorShape::Arrow;
+    m_fit_mode = true;
+    m_pan = {0.0f, 0.0f};
+    m_scale = compute_fit_scale();
+    mark_needs_paint();
+    notify_zoom();
+    return true;
+}
+
+ktui::Rect RenderPhotoCanvas::image_display_rect() const noexcept {
+    if (!m_image || !m_image->ok()) return {};
+    const ktui::Vec2 sz = size();
+    const float sc = effective_scale();
+    const float dw = static_cast<float>(m_image->original_width) * sc;
+    const float dh = static_cast<float>(m_image->original_height) * sc;
+    const float x0 = std::round((sz.x - dw) * 0.5f + m_pan.x);
+    const float y0 = std::round((sz.y - dh) * 0.5f + m_pan.y);
+    return ktui::Rect::from_xywh(x0, y0, dw, dh);
+}
+
+bool RenderPhotoCanvas::sample_pixel_at(ktui::PointF local_pos,
+                                        uint32_t& out_x, uint32_t& out_y,
+                                        uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) const noexcept {
+    if (!m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer || !m_image->buffer->valid()) {
+        return false;
+    }
+    const auto& buf = *m_image->buffer;
+    const ktui::Rect dst = image_display_rect();
+    const float sc = effective_scale();
+    if (sc <= 1e-4f || dst.width() <= 0.0f || dst.height() <= 0.0f) return false;
+
+    const float fx = (local_pos.x - dst.min_x) / sc;
+    const float fy = (local_pos.y - dst.min_y) / sc;
+    if (fx < 0.0f || fy < 0.0f || fx >= static_cast<float>(buf.width) || fy >= static_cast<float>(buf.height)) {
+        return false;
+    }
+    const uint32_t ix = static_cast<uint32_t>(fx);
+    const uint32_t iy = static_cast<uint32_t>(fy);
+    const uint8_t* px = nullptr;
+    if (buf.is_animated()) {
+        const size_t fi = m_anim_frame_idx % buf.frames.size();
+        px = buf.frames[fi].pixels.data();
+    } else {
+        px = buf.frames.empty() ? buf.pixels.data() : buf.frames.front().pixels.data();
+    }
+    if (!px) return false;
+    const size_t off = (static_cast<size_t>(iy) * buf.width + ix) * 4u;
+    out_x = ix;
+    out_y = iy;
+    r = px[off + 0];
+    g = px[off + 1];
+    b = px[off + 2];
+    a = px[off + 3];
+    return true;
+}
+
+ktui::PointF RenderPhotoCanvas::canvas_to_image_px(ktui::PointF local_pos) const noexcept {
+    if (!m_image || !m_image->ok()) return {0.0f, 0.0f};
+    const ktui::Rect dst = image_display_rect();
+    const float sc = std::max(1e-4f, effective_scale());
+    const float ix = std::clamp((local_pos.x - dst.min_x) / sc, 0.0f, static_cast<float>(m_image->original_width));
+    const float iy = std::clamp((local_pos.y - dst.min_y) / sc, 0.0f, static_cast<float>(m_image->original_height));
+    return {ix, iy};
+}
+
+void RenderPhotoCanvas::update_crop_rect_from_drag(ktui::PointF cur_px) noexcept {
+    if (!m_image || !m_image->ok()) return;
+    const float iw = static_cast<float>(m_image->original_width);
+    const float ih = static_cast<float>(m_image->original_height);
+    float dx = cur_px.x - m_crop_anchor_px.x;
+    float dy = cur_px.y - m_crop_anchor_px.y;
+    if (m_crop_aspect > 0.0f) {
+        const float sx = (dx >= 0.0f) ? 1.0f : -1.0f;
+        const float sy = (dy >= 0.0f) ? 1.0f : -1.0f;
+        float aw = std::abs(dx);
+        float ah = std::abs(dy);
+        if (aw / std::max(1.0f, ah) > m_crop_aspect) ah = aw / m_crop_aspect;
+        else aw = ah * m_crop_aspect;
+        const float max_w = (sx > 0.0f) ? (iw - m_crop_anchor_px.x) : m_crop_anchor_px.x;
+        const float max_h = (sy > 0.0f) ? (ih - m_crop_anchor_px.y) : m_crop_anchor_px.y;
+        if (aw > max_w) { aw = max_w; ah = aw / m_crop_aspect; }
+        if (ah > max_h) { ah = max_h; aw = ah * m_crop_aspect; }
+        dx = sx * aw;
+        dy = sy * ah;
+    }
+    const float x0 = std::clamp(std::min(m_crop_anchor_px.x, m_crop_anchor_px.x + dx), 0.0f, iw);
+    const float y0 = std::clamp(std::min(m_crop_anchor_px.y, m_crop_anchor_px.y + dy), 0.0f, ih);
+    const float x1 = std::clamp(std::max(m_crop_anchor_px.x, m_crop_anchor_px.x + dx), 0.0f, iw);
+    const float y1 = std::clamp(std::max(m_crop_anchor_px.y, m_crop_anchor_px.y + dy), 0.0f, ih);
+    m_crop_rect_px = ktui::Rect{std::round(x0), std::round(y0), std::round(x1), std::round(y1)};
+    m_crop_has_rect = (m_crop_rect_px.width() >= 2.0f && m_crop_rect_px.height() >= 2.0f);
+}
+
 bool RenderPhotoCanvas::needs_animation_tick() const noexcept {
-    return m_image && m_image->is_animated();
+    return m_image && m_image->is_animated() && !m_anim_paused;
 }
 
 bool RenderPhotoCanvas::tick_animation() {
-    if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->buffer->is_animated()) {
+    if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->buffer->is_animated() || m_anim_paused) {
         return false;
     }
-    const size_t fi = m_image->buffer->sample_frame_index(std::chrono::steady_clock::now());
-    if (fi != m_last_anim_frame) {
-        m_last_anim_frame = fi;
+    const auto& frames = m_image->buffer->frames;
+    const size_t n = frames.size();
+    if (n <= 1) return false;
+
+    const auto now = std::chrono::steady_clock::now();
+    const double dt_ms = std::min(
+        250.0,
+        std::chrono::duration<double, std::milli>(now - m_anim_last_tick).count());
+    m_anim_last_tick = now;
+    if (dt_ms <= 0.0) return false;
+
+    m_anim_accum_ms += dt_ms * static_cast<double>(m_anim_speed);
+    const size_t prev_idx = m_anim_frame_idx % n;
+    size_t cur_idx = prev_idx;
+    int guard = 0;
+    while (guard++ < 8) {
+        const double delay = static_cast<double>(std::max<uint32_t>(16u, frames[cur_idx].delay_ms));
+        if (m_anim_accum_ms < delay) break;
+        m_anim_accum_ms -= delay;
+        cur_idx = (cur_idx + 1) % n;
+    }
+    if (cur_idx != prev_idx) {
+        m_anim_frame_idx = cur_idx;
         ++m_anim_revision;
         mark_needs_paint();
+        if (m_on_anim_state_changed) m_on_anim_state_changed();
         return true;
     }
     return false;
@@ -370,11 +645,7 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
         const uint8_t* px = nullptr;
         uint32_t rev = 0;
         if (buf.is_animated()) {
-            const size_t fi = buf.sample_frame_index(std::chrono::steady_clock::now());
-            if (fi != m_last_anim_frame) {
-                m_last_anim_frame = fi;
-                ++m_anim_revision;
-            }
+            const size_t fi = m_anim_frame_idx % buf.frames.size();
             px = buf.frames[fi].pixels.data();
             rev = m_anim_revision;
         } else {
@@ -383,6 +654,60 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
         ctx.draw_direct_image(buf.cache_key, dst, buf.width, buf.height, px, 0.0f,
                               ktui::Color{1.0f, 1.0f, 1.0f, 1.0f},
                               ktui::Rect{0.0f, 0.0f, 1.0f, 1.0f}, rev);
+    }
+
+    // Interactive crop overlay (scrim + rule-of-thirds + live pixel size badge)
+    if (m_crop_active && m_crop_has_rect) {
+        const ktui::Rect cr = ktui::Rect::from_xywh(
+            std::round(dst.min_x + m_crop_rect_px.min_x * sc),
+            std::round(dst.min_y + m_crop_rect_px.min_y * sc),
+            std::max(1.0f, std::round(m_crop_rect_px.width() * sc)),
+            std::max(1.0f, std::round(m_crop_rect_px.height() * sc)));
+        const ktui::Color scrim{0.0f, 0.0f, 0.0f, 0.56f};
+        // Top, bottom, left, right scrim around selection inside dst
+        if (cr.min_y > dst.min_y) {
+            ctx.draw_rect(ktui::Rect{dst.min_x, dst.min_y, dst.max_x, cr.min_y}, scrim, 0.0f, 0.0f);
+        }
+        if (cr.max_y < dst.max_y) {
+            ctx.draw_rect(ktui::Rect{dst.min_x, cr.max_y, dst.max_x, dst.max_y}, scrim, 0.0f, 0.0f);
+        }
+        if (cr.min_x > dst.min_x) {
+            ctx.draw_rect(ktui::Rect{dst.min_x, cr.min_y, cr.min_x, cr.max_y}, scrim, 0.0f, 0.0f);
+        }
+        if (cr.max_x < dst.max_x) {
+            ctx.draw_rect(ktui::Rect{cr.max_x, cr.min_y, dst.max_x, cr.max_y}, scrim, 0.0f, 0.0f);
+        }
+
+        // Rule-of-thirds guides
+        const ktui::Color guide{1.0f, 1.0f, 1.0f, 0.32f};
+        const float cw = cr.width();
+        const float ch = cr.height();
+        if (cw >= 36.0f && ch >= 36.0f) {
+            ctx.draw_rect(ktui::Rect::from_xywh(std::round(cr.min_x + cw / 3.0f), cr.min_y, 1.0f, ch), guide, 0.0f, 0.0f);
+            ctx.draw_rect(ktui::Rect::from_xywh(std::round(cr.min_x + cw * 2.0f / 3.0f), cr.min_y, 1.0f, ch), guide, 0.0f, 0.0f);
+            ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, std::round(cr.min_y + ch / 3.0f), cw, 1.0f), guide, 0.0f, 0.0f);
+            ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, std::round(cr.min_y + ch * 2.0f / 3.0f), cw, 1.0f), guide, 0.0f, 0.0f);
+        }
+
+        // Crisp 1.5px white border
+        const ktui::Color border{1.0f, 1.0f, 1.0f, 0.94f};
+        ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.min_y, cw, 1.5f), border, 0.0f, 0.0f);
+        ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.max_y - 1.5f, cw, 1.5f), border, 0.0f, 0.0f);
+        ctx.draw_rect(ktui::Rect::from_xywh(cr.min_x, cr.min_y, 1.5f, ch), border, 0.0f, 0.0f);
+        ctx.draw_rect(ktui::Rect::from_xywh(cr.max_x - 1.5f, cr.min_y, 1.5f, ch), border, 0.0f, 0.0f);
+
+        // Live dimensions badge
+        char cbuf[64];
+        std::snprintf(cbuf, sizeof(cbuf), "%.0f × %.0f  ·  Enter 裁剪 / Esc 取消",
+                      m_crop_rect_px.width(), m_crop_rect_px.height());
+        const ktui::Vec2 ts = ktui::TextMeasure::measure(cbuf, 11.5f);
+        const float bw = ts.x + 14.0f;
+        const float bh = 22.0f;
+        const float bx = std::clamp(cr.min_x, 8.0f, std::max(8.0f, sz.x - bw - 8.0f));
+        const float by = (cr.min_y >= bh + 10.0f) ? (cr.min_y - bh - 6.0f) : (cr.min_y + 6.0f);
+        ctx.draw_rect(ktui::Rect::from_xywh(bx, by, bw, bh), ktui::Color{0.08f, 0.09f, 0.11f, 0.86f}, 4.0f, 0.0f);
+        ctx.draw_text(cbuf, ktui::PointF{bx + 7.0f, by + std::round((bh - ts.y) * 0.5f)},
+                      11.5f, ktui::Color{1.0f, 1.0f, 1.0f, 0.94f});
     }
 
     ctx.pop_clip();
@@ -440,6 +765,30 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
     }
 
     if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
+        if (m_eyedropper_active) {
+            uint32_t px = 0, py = 0;
+            uint8_t r = 0, g = 0, b = 0, a = 0;
+            if (sample_pixel_at(ev.local_position, px, py, r, g, b, a)) {
+                char hex[16];
+                if (a < 255) {
+                    std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", r, g, b, a);
+                } else {
+                    std::snprintf(hex, sizeof(hex), "#%02X%02X%02X", r, g, b);
+                }
+                if (m_on_eyedropper_pick) m_on_eyedropper_pick(hex);
+            }
+            return ktui::InputMessageResult::Handled;
+        }
+        if (m_crop_active && m_image && m_image->ok()) {
+            m_crop_anchor_px = canvas_to_image_px(ev.local_position);
+            m_crop_dragging = true;
+            m_crop_has_rect = false;
+            m_crop_rect_px = ktui::Rect{m_crop_anchor_px.x, m_crop_anchor_px.y,
+                                        m_crop_anchor_px.x, m_crop_anchor_px.y};
+            mark_needs_paint();
+            return ktui::InputMessageResult::Handled;
+        }
+
         // Double-click toggles Fit <-> 100% (or opens file picker when empty)
         const uint64_t now_ms = ev.timestamp_ms;
         const float dx = ev.local_position.x - m_last_click_pos.x;
@@ -470,6 +819,18 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
             cursor_shape = ktui::CursorShape::PointingHand;
             return ktui::InputMessageResult::Handled;
         }
+    }
+
+    if (ev.kind_tag == ktui::PointerEventKind::Move && m_crop_dragging) {
+        update_crop_rect_from_drag(canvas_to_image_px(ev.local_position));
+        mark_needs_paint();
+        return ktui::InputMessageResult::Handled;
+    }
+
+    if ((ev.kind_tag == ktui::PointerEventKind::Up || ev.kind_tag == ktui::PointerEventKind::Cancel) && m_crop_dragging) {
+        m_crop_dragging = false;
+        mark_needs_paint();
+        return ktui::InputMessageResult::Handled;
     }
 
     if (ev.kind_tag == ktui::PointerEventKind::Move && m_dragging) {

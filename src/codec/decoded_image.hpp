@@ -135,4 +135,9 @@ std::shared_ptr<ktui::ImageBuffer> rotate_image_90(const ktui::ImageBuffer& src,
 // Flip a decoded RGBA8 ImageBuffer horizontally (mirror) or vertically
 std::shared_ptr<ktui::ImageBuffer> flip_image(const ktui::ImageBuffer& src, bool horizontal);
 
+// Crop a decoded RGBA8 ImageBuffer to the clamped rectangle [x, y, w, h] (supports static & animated)
+std::shared_ptr<ktui::ImageBuffer> crop_image(const ktui::ImageBuffer& src,
+                                              uint32_t x, uint32_t y,
+                                              uint32_t w, uint32_t h);
+
 } // namespace kphoto

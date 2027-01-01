@@ -330,6 +330,25 @@ bool move_file_to_recycle_bin(const std::string& utf8_path) {
 #endif
 }
 
+bool rename_file_utf8(const std::string& old_utf8_path, const std::string& new_utf8_path) {
+    if (old_utf8_path.empty() || new_utf8_path.empty() || old_utf8_path == new_utf8_path) return false;
+#if defined(_WIN32)
+    auto to_w = [](const std::string& s) -> std::wstring {
+        int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+        if (n <= 1) return {};
+        std::wstring out(static_cast<size_t>(n - 1), L'\0');
+        ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
+        return out;
+    };
+    const std::wstring wold = to_w(old_utf8_path);
+    const std::wstring wnew = to_w(new_utf8_path);
+    if (wold.empty() || wnew.empty()) return false;
+    return ::MoveFileW(wold.c_str(), wnew.c_str()) != FALSE;
+#else
+    return std::rename(old_utf8_path.c_str(), new_utf8_path.c_str()) == 0;
+#endif
+}
+
 std::string get_startup_file_arg(int argc, char** argv) {
 #if defined(_WIN32)
     int wargc = 0;

@@ -168,4 +168,69 @@ ktui::WidgetPtr build_info_dialog_content(const DecodedImage* img, const std::st
         .spacing(8.0f);
 }
 
+ktui::WidgetPtr build_shortcuts_dialog_content() {
+    auto make_group_title = [](const char* title) -> ktui::WidgetPtr {
+        return ktui::Box {
+            ktui::Text(title)
+                .font_size(13.0f)
+                .font_weight(ktui::FontWeight::SemiBold)
+                .color(ktui::ThemeContext::current().colors.text_primary)
+        }.padding(6.0f, 0.0f, 2.0f, 0.0f);
+    };
+
+    auto make_row = [](const char* key, const char* desc) -> ktui::WidgetPtr {
+        return ktui::HStack {
+            ktui::Box {
+                ktui::Text(key)
+                    .font_size(12.5f)
+                    .font_weight(ktui::FontWeight::SemiBold)
+                    .color(ktui::ThemeContext::current().colors.primary)
+            }.width(126.0f),
+            ktui::Expanded {
+                ktui::Text(desc)
+                    .font_size(12.5f)
+                    .color(ktui::ThemeContext::current().colors.text_secondary)
+            }
+        }
+        .align_items(ktui::AlignItems::Center)
+        .spacing(8.0f);
+    };
+
+    std::vector<ktui::WidgetPtr> rows;
+    rows.push_back(make_group_title("浏览与导航"));
+    rows.push_back(make_row("← / →", "上一张 / 下一张图片"));
+    rows.push_back(make_row("Home / End", "跳转到首张 / 末张图片"));
+    rows.push_back(make_row("PageUp / PageDown", "多页 TIFF 上一页 / 下一页"));
+    rows.push_back(make_row("F5 / Space", "开始 / 停止幻灯片播放"));
+    rows.push_back(make_row("T", "开关缩略图胶片条"));
+
+    rows.push_back(make_group_title("缩放、变换与动图"));
+    rows.push_back(make_row("滚轮 / + / -", "缩放图片（按住 Ctrl 临时切换滚轮行为）"));
+    rows.push_back(make_row("0 / 1 / 双击", "适应窗口 / 1:1 实际大小"));
+    rows.push_back(make_row("Ctrl+R / Ctrl+L", "顺时针 / 逆时针旋转 90°"));
+    rows.push_back(make_row("H / V", "水平翻转 / 垂直翻转"));
+    rows.push_back(make_row("P / [ / ]", "动图暂停播放 / 上一帧 / 下一帧"));
+
+    rows.push_back(make_group_title("工具与编辑"));
+    rows.push_back(make_row("K", "开启 / 关闭像素吸管取色（左键复制色值）"));
+    rows.push_back(make_row("X / Enter", "框选裁剪模式 / 确认裁剪"));
+    rows.push_back(make_row("I / F11", "图片与 EXIF 信息 / 全屏沉浸浏览"));
+
+    rows.push_back(make_group_title("文件与剪贴板"));
+    rows.push_back(make_row("Ctrl+O / Ctrl+S", "打开图片 / 另存为 PNG 或 BMP"));
+    rows.push_back(make_row("Ctrl+C / Ctrl+V", "复制图像 / 粘贴剪贴板图像"));
+    rows.push_back(make_row("Ctrl+Shift+C", "复制文件路径"));
+    rows.push_back(make_row("Ctrl+Shift+E", "在资源管理器中显示"));
+    rows.push_back(make_row("F2 / Delete", "快速重命名 / 移至回收站"));
+    rows.push_back(make_row("Ctrl+, / F1 / Esc", "设置 / 快捷键一览 / 退出当前模式"));
+
+    return ktui::ScrollView {
+        ktui::VStack(std::move(rows))
+            .align_items(ktui::AlignItems::Stretch)
+            .spacing(5.0f)
+    }
+    .max_height(420.0f)
+    .reserve_scrollbar_space(true);
+}
+
 } // namespace kphoto

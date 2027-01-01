@@ -16,4 +16,7 @@ namespace kphoto {
 // Builds the Fluent 2 info dialog body widget.
 [[nodiscard]] ktui::WidgetPtr build_info_dialog_content(const DecodedImage* img, const std::string& full_path);
 
+// Builds the Fluent 2 keyboard shortcuts reference dialog body widget.
+[[nodiscard]] ktui::WidgetPtr build_shortcuts_dialog_content();
+
 } // namespace kphoto

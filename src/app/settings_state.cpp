@@ -309,8 +309,11 @@ void reset_default_settings(SettingsState& state) {
     state.filmstrip_mode_idx.set(0);
     state.last_active_filmstrip_mode = 0;
     state.filmstrip_position_idx.set(0);
+    state.folder_sort_by.set(0);
+    state.folder_sort_asc.set(1);
     state.always_on_top.set(false);
     apply_all_settings(state);
+    if (state.on_folder_sort_changed) state.on_folder_sort_changed();
     save_settings_config(state);
 }
 
@@ -359,6 +362,8 @@ void load_settings_config(SettingsState& state) {
             if (parse_int(val, 1) == 0) state.filmstrip_mode_idx.set(2);
         }
         else if (key == "filmstrip_position_idx") state.filmstrip_position_idx.set(std::clamp(parse_int(val, 0), 0, 3));
+        else if (key == "folder_sort_by") state.folder_sort_by.set(std::clamp(parse_int(val, 0), 0, 2));
+        else if (key == "folder_sort_asc") state.folder_sort_asc.set(parse_int(val, 1) != 0 ? 1 : 0);
         else if (key == "always_on_top") state.always_on_top.set(parse_int(val, 0) != 0);
         else if (key == "settings_pivot_idx") state.settings_pivot_idx.set(std::clamp(parse_int(val, 0), 0, 2));
         else if (key == "window_width") state.window_width = static_cast<float>(std::clamp(parse_double(val, 1120.0), 600.0, 3840.0));
@@ -405,6 +410,8 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "loop_navigation=%d\n", state.loop_navigation.get() ? 1 : 0);
     std::fprintf(fp, "filmstrip_mode_idx=%d\n", std::clamp(state.filmstrip_mode_idx.get(), 0, 2));
     std::fprintf(fp, "filmstrip_position_idx=%d\n", std::clamp(state.filmstrip_position_idx.get(), 0, 3));
+    std::fprintf(fp, "folder_sort_by=%d\n", std::clamp(state.folder_sort_by.get(), 0, 2));
+    std::fprintf(fp, "folder_sort_asc=%d\n", state.folder_sort_asc.get() != 0 ? 1 : 0);
     std::fprintf(fp, "always_on_top=%d\n", state.always_on_top.get() ? 1 : 0);
     std::fprintf(fp, "settings_pivot_idx=%d\n", std::clamp(state.settings_pivot_idx.get(), 0, 2));
     std::fprintf(fp, "window_width=%.0f\n", std::clamp(state.window_width, 600.0f, 3840.0f));

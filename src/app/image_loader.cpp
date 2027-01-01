@@ -27,6 +27,8 @@ void AsyncImageLoader::shutdown() {
 uint64_t AsyncImageLoader::request_load(const std::string& path,
                                         bool rescan_folder,
                                         bool loop_navigation,
+                                        FolderSortBy sort_by,
+                                        bool sort_asc,
                                         const std::string& preload_next,
                                         const std::string& preload_prev) {
     if (rescan_folder) {
@@ -40,6 +42,8 @@ uint64_t AsyncImageLoader::request_load(const std::string& path,
             path,
             rescan_folder,
             loop_navigation,
+            sort_by,
+            sort_asc,
             preload_next,
             preload_prev
         };
@@ -123,6 +127,7 @@ void AsyncImageLoader::worker_loop() {
         if (req.rescan_folder) {
             auto scanned = std::make_shared<FolderNavigator>();
             scanned->set_loop_navigation(req.loop_navigation);
+            scanned->set_sort(req.sort_by, req.sort_asc);
             scanned->scan_for_file(req.path);
             if (req.generation != m_active_gen.load(std::memory_order_acquire)) continue;
             preload_next = scanned->peek(1);

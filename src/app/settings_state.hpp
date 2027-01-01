@@ -31,6 +31,7 @@ struct SettingsState {
     ktui::Window* window{nullptr};
     std::function<void()> on_chrome_sync;
     std::function<void()> on_viewer_settings_changed;
+    std::function<void()> on_folder_sort_changed;
 
     std::string config_path;
     ktui::State<int> settings_pivot_idx{0};
@@ -60,6 +61,8 @@ struct SettingsState {
     ktui::State<int> filmstrip_mode_idx{0}; // 0=AutoHide (Floating), 1=Docked, 2=Hidden
     ktui::State<int> filmstrip_position_idx{0}; // 0=Bottom, 1=Top, 2=Left, 3=Right
     int last_active_filmstrip_mode{0}; // remembers AutoHide vs Docked when toggling with T
+    ktui::State<int> folder_sort_by{0}; // 0=Name, 1=ModifiedTime, 2=FileSize
+    ktui::State<int> folder_sort_asc{1}; // 1=Ascending, 0=Descending
     ktui::State<bool> always_on_top{false};
 
     // Remembered window geometry & recent file history

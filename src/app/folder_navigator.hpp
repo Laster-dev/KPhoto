@@ -13,22 +13,30 @@
 #include <Windows.h>
 #else
 #include <dirent.h>
+#include <sys/stat.h>
 #endif
 
 namespace kphoto {
 
-// Cross-platform directory image list with natural filename sorting (zero <filesystem> bloat)
+enum class FolderSortBy : int {
+    Name = 0,
+    ModifiedTime = 1,
+    FileSize = 2,
+};
+
+// Cross-platform directory image list with natural name / mtime / size sorting (zero <filesystem> bloat)
 class FolderNavigator {
 public:
     void scan_for_file(const std::string& utf8_file_path) {
+        m_entries.clear();
         m_files.clear();
         m_index = -1;
         if (utf8_file_path.empty()) return;
 
         const size_t sep = utf8_file_path.find_last_of("\\/");
         if (sep == std::string::npos) {
-            m_files.push_back(utf8_file_path);
-            m_index = 0;
+            m_entries.push_back(Entry{utf8_file_path, 0, 0});
+            sync_files_and_locate(utf8_file_path);
             return;
         }
         const std::string dir = utf8_file_path.substr(0, sep);
@@ -51,7 +59,11 @@ public:
                     std::string name(static_cast<size_t>(ulen - 1), '\0');
                     WideCharToMultiByte(CP_UTF8, 0, ffd.cFileName, -1, name.data(), ulen, nullptr, nullptr);
                     if (has_supported_ext(name)) {
-                        m_files.push_back(dir + slash + name);
+                        const uint64_t mtime = (static_cast<uint64_t>(ffd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                               static_cast<uint64_t>(ffd.ftLastWriteTime.dwLowDateTime);
+                        const uint64_t fsize = (static_cast<uint64_t>(ffd.nFileSizeHigh) << 32) |
+                                               static_cast<uint64_t>(ffd.nFileSizeLow);
+                        m_entries.push_back(Entry{dir + slash + name, mtime, fsize});
                     }
                 } while (FindNextFileW(h, &ffd));
                 FindClose(h);
@@ -63,35 +75,42 @@ public:
                 if (ent->d_type == DT_DIR) continue;
                 std::string name(ent->d_name);
                 if (has_supported_ext(name)) {
-                    m_files.push_back(dir + slash + name);
+                    std::string full = dir + slash + name;
+                    struct stat st{};
+                    uint64_t mtime = 0, fsize = 0;
+                    if (::stat(full.c_str(), &st) == 0) {
+                        mtime = static_cast<uint64_t>(st.st_mtime);
+                        fsize = static_cast<uint64_t>(st.st_size);
+                    }
+                    m_entries.push_back(Entry{std::move(full), mtime, fsize});
                 }
             }
             closedir(d);
         }
 #endif
 
-        if (m_files.empty()) {
-            m_files.push_back(utf8_file_path);
-            m_index = 0;
-            return;
+        if (m_entries.empty()) {
+            m_entries.push_back(Entry{utf8_file_path, 0, 0});
         }
+        sort_entries();
+        sync_files_and_locate(utf8_file_path);
+    }
 
-        std::sort(m_files.begin(), m_files.end(), [](const std::string& a, const std::string& b) {
-            return natural_less(a, b);
-        });
-
-        const std::string norm_target = normalize_path_key(utf8_file_path);
-        for (size_t i = 0; i < m_files.size(); ++i) {
-            if (normalize_path_key(m_files[i]) == norm_target) {
-                m_index = static_cast<int>(i);
-                break;
-            }
-        }
-        if (m_index < 0) {
-            m_files.insert(m_files.begin(), utf8_file_path);
-            m_index = 0;
+    void set_sort(FolderSortBy by, bool ascending) {
+        if (m_sort_by == by && m_sort_asc == ascending) return;
+        const std::string cur = (m_index >= 0 && m_index < static_cast<int>(m_files.size()))
+            ? m_files[static_cast<size_t>(m_index)]
+            : std::string{};
+        m_sort_by = by;
+        m_sort_asc = ascending;
+        if (!m_entries.empty()) {
+            sort_entries();
+            sync_files_and_locate(cur);
         }
     }
+
+    [[nodiscard]] FolderSortBy sort_by() const noexcept { return m_sort_by; }
+    [[nodiscard]] bool sort_ascending() const noexcept { return m_sort_asc; }
 
     void set_loop_navigation(bool loop) noexcept { m_loop = loop; }
     [[nodiscard]] bool loop_navigation() const noexcept { return m_loop; }
@@ -150,10 +169,18 @@ public:
         return m_files[static_cast<size_t>(m_index)];
     }
 
+    void rename_current(const std::string& new_utf8_path) {
+        if (m_index < 0 || m_index >= static_cast<int>(m_entries.size())) return;
+        m_entries[static_cast<size_t>(m_index)].path = new_utf8_path;
+        sort_entries();
+        sync_files_and_locate(new_utf8_path);
+    }
+
     std::string remove_current() {
-        if (m_files.empty() || m_index < 0 || m_index >= static_cast<int>(m_files.size())) {
+        if (m_entries.empty() || m_index < 0 || m_index >= static_cast<int>(m_entries.size())) {
             return {};
         }
+        m_entries.erase(m_entries.begin() + m_index);
         m_files.erase(m_files.begin() + m_index);
         if (m_files.empty()) {
             m_index = -1;
@@ -166,6 +193,49 @@ public:
     }
 
 private:
+    struct Entry {
+        std::string path;
+        uint64_t mtime{0};
+        uint64_t size{0};
+    };
+
+    void sort_entries() {
+        const FolderSortBy by = m_sort_by;
+        const bool asc = m_sort_asc;
+        std::sort(m_entries.begin(), m_entries.end(), [by, asc](const Entry& a, const Entry& b) {
+            if (by == FolderSortBy::ModifiedTime && a.mtime != b.mtime) {
+                return asc ? (a.mtime < b.mtime) : (a.mtime > b.mtime);
+            }
+            if (by == FolderSortBy::FileSize && a.size != b.size) {
+                return asc ? (a.size < b.size) : (a.size > b.size);
+            }
+            return asc ? natural_less(a.path, b.path) : natural_less(b.path, a.path);
+        });
+    }
+
+    void sync_files_and_locate(const std::string& target_path) {
+        m_files.clear();
+        m_files.reserve(m_entries.size());
+        for (const auto& e : m_entries) m_files.push_back(e.path);
+        m_index = -1;
+        if (!target_path.empty()) {
+            const std::string norm_target = normalize_path_key(target_path);
+            for (size_t i = 0; i < m_files.size(); ++i) {
+                if (normalize_path_key(m_files[i]) == norm_target) {
+                    m_index = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (m_index < 0 && !target_path.empty()) {
+            m_entries.insert(m_entries.begin(), Entry{target_path, 0, 0});
+            m_files.insert(m_files.begin(), target_path);
+            m_index = 0;
+        } else if (m_index < 0 && !m_files.empty()) {
+            m_index = 0;
+        }
+    }
+
     static bool has_supported_ext(std::string_view name) {
         const size_t dot = name.find_last_of('.');
         if (dot == std::string_view::npos) return false;
@@ -216,9 +286,12 @@ private:
         return a.size() < b.size();
     }
 
+    std::vector<Entry> m_entries;
     std::vector<std::string> m_files;
     int m_index{-1};
     bool m_loop{true};
+    FolderSortBy m_sort_by{FolderSortBy::Name};
+    bool m_sort_asc{true};
 };
 
 } // namespace kphoto

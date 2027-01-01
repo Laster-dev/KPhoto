@@ -25,6 +25,7 @@ struct ChromeActions {
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
     std::function<void()> on_open_settings;
+    std::function<void()> on_close_settings;
 };
 
 struct ChromeSnapshot {
@@ -37,6 +38,7 @@ struct ChromeSnapshot {
     bool can_rotate{false};
     bool info_open{false};
     bool is_fullscreen{false};
+    bool in_settings{false};
     bool is_dark{true};
     bool always_on_top{false};
 };

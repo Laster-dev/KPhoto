@@ -17,6 +17,7 @@ enum TopBtnId {
     kTopRotateRight,
     kTopRotateLeft,
     kTopMore,
+    kTopBack,
 };
 
 enum BottomBtnId {
@@ -98,6 +99,14 @@ void RenderPhotoTopBar::rebuild_layout() {
     m_btns.clear();
     const float y = std::round((kBarHeight - kIconBtnSz) * 0.5f);
     float x = 10.0f;
+
+    if (m_snap.in_settings) {
+        m_btns.push_back(Btn{
+            ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
+            "", icons::kSvgBack, false, false, kTopBack
+        });
+        return;
+    }
 
     // Pure icon-only buttons (zero button text)
     m_btns.push_back(Btn{
@@ -189,8 +198,8 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
         }
     }
 
-    // Centered calm filename (matching Win11 Photos "9059.png")
-    const std::string& title = m_snap.file_name;
+    // Centered calm filename (or "设置" when on Settings page)
+    const std::string title = m_snap.in_settings ? std::string("设置") : m_snap.file_name;
     if (!title.empty()) {
         const ktui::Vec2 ts = ktui::TextMeasure::measure(title, 13.0f);
         const float min_x = left_end + 16.0f;
@@ -201,13 +210,13 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
             ctx.push_clip(ktui::Rect::from_xywh(min_x, 0.0f, max_x - min_x, sz.y), 0.0f);
             ctx.draw_text(title,
                           ktui::PointF{tx, std::round((sz.y - ts.y) * 0.5f)},
-                          13.0f, m_snap.has_image ? fg_norm : fg_muted);
+                          13.0f, (m_snap.in_settings || m_snap.has_image) ? fg_norm : fg_muted);
             ctx.pop_clip();
         }
     }
 
     // Subtle index counter to the left of window caption buttons when browsing a folder
-    if (!m_snap.index_text.empty()) {
+    if (!m_snap.in_settings && !m_snap.index_text.empty()) {
         const ktui::Vec2 is = ktui::TextMeasure::measure(m_snap.index_text, 12.0f);
         if (right_start - is.x - 14.0f > left_end + 160.0f) {
             ctx.draw_text(m_snap.index_text,
@@ -263,6 +272,7 @@ void RenderPhotoTopBar::trigger(int id, const ktui::Rect& rect) {
         case kTopRotateRight: if (m_actions.on_rotate_right) m_actions.on_rotate_right(); break;
         case kTopRotateLeft:  if (m_actions.on_rotate_left) m_actions.on_rotate_left(); break;
         case kTopMore:        open_more_menu(rect); break;
+        case kTopBack:        if (m_actions.on_close_settings) m_actions.on_close_settings(); break;
         default: break;
     }
 }

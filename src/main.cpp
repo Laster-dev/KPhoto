@@ -128,6 +128,8 @@ int main(int argc, char** argv) {
     kphoto::ChromeSnapshot snap{};
     ktui::State<bool> show_top_bar{true};
     ktui::State<bool> show_bottom_bar{true};
+    ktui::State<bool> show_viewer{true};
+    ktui::State<bool> in_settings_state{false};
     ktui::State<bool> info_panel_open{false};
     ktui::State<bool> is_dark_state{true};
     ktui::State<bool> always_on_top_state{false};
@@ -262,69 +264,24 @@ int main(int argc, char** argv) {
     actions.on_reveal_in_explorer = [&]() {
         reveal_file_in_os(current_path);
     };
-    auto open_settings_dialog = [&]() {
-        ktui::ContentDialogDesc dlg{};
-        dlg.title = "设置";
-        dlg.close_button_text = "完成";
-        dlg.width = 480.0f;
-        dlg.dismiss_on_outside_click = true;
-        dlg.content_widget = ktui::VStack {
-            ktui::SettingsCard("深色模式")
-                .description("在深色与浅色 Fluent 2 主题之间即时切换")
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(is_dark_state.get())
-                        .on_change([&](bool dark) {
-                            snap.is_dark = dark;
-                            app.set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
-                            sync_chrome();
-                        })
-                        .bind_two_way(is_dark_state)
-                ),
-            ktui::SettingsCard("窗口背景材质")
-                .description("切换 Windows 11 云母效果或纯色背景")
-                .child(
-                    ktui::ComboBox {
-                        ktui::ComboBoxItem("Mica 云母"),
-                        ktui::ComboBoxItem("MicaAlt 深层云母"),
-                        ktui::ComboBoxItem("纯色背景")
-                    }
-                    .selected_index(backdrop_idx_state.get())
-                    .width(156.0f)
-                    .on_change([&](int idx, const std::string&) {
-                        static constexpr ktui::WindowBackdrop kMap[] = {
-                            ktui::WindowBackdrop::Mica,
-                            ktui::WindowBackdrop::MicaAlt,
-                            ktui::WindowBackdrop::None
-                        };
-                        if (idx >= 0 && idx < 3) {
-                            win->set_backdrop(kMap[idx]);
-                            win->request_redraw();
-                        }
-                    })
-                    .bind_two_way(backdrop_idx_state)
-                ),
-            ktui::SettingsCard("窗口置顶")
-                .description("使 KPhoto 始终保持在其他窗口最前方")
-                .child(
-                    ktui::ToggleSwitch()
-                        .checked(always_on_top_state.get())
-                        .on_change([&](bool on) {
-                            snap.always_on_top = on;
-                            win->set_always_on_top(on);
-                            sync_chrome();
-                        })
-                        .bind_two_way(always_on_top_state)
-                ),
-            ktui::SettingsCard("关于 KPhoto")
-                .description("v" KPHOTO_APP_VERSION " · Pure-GDI 纯 CPU 绘制 · 内置 libwebp / QOI / ICO / SVG / RAW 预览")
+    auto set_settings_page = [&](bool open) {
+        if (snap.in_settings == open) return;
+        if (open && win->is_fullscreen()) {
+            win->set_fullscreen(false);
+            win->set_show_titlebar(true);
+            canvas->set_fullscreen_mode(false);
+            snap.is_fullscreen = false;
         }
-        .align_items(ktui::AlignItems::Stretch)
-        .spacing(8.0f);
-        ktui::ContentDialog::show(dlg);
+        snap.in_settings = open;
+        in_settings_state.set(open);
+        show_viewer.set(!open);
+        show_top_bar.set(true);
+        show_bottom_bar.set(!open);
+        sync_chrome();
     };
 
-    actions.on_open_settings = open_settings_dialog;
+    actions.on_open_settings = [&]() { set_settings_page(true); };
+    actions.on_close_settings = [&]() { set_settings_page(false); };
 
     top_bar = std::make_shared<kphoto::RenderPhotoTopBar>(actions);
     bottom_bar = std::make_shared<kphoto::RenderPhotoBottomBar>(actions);
@@ -407,18 +364,22 @@ int main(int argc, char** argv) {
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey(','), true}, [&]() {
-        open_settings_dialog();
+        set_settings_page(!snap.in_settings);
         return true;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('i')}, [&]() {
-        actions.on_toggle_info(!snap.info_open);
-        return true;
+        if (!snap.in_settings) { actions.on_toggle_info(!snap.info_open); return true; }
+        return false;
     });
     fm.register_shortcut({ktui::LogicalKey::f11}, [&]() {
-        actions.on_toggle_fullscreen(!win->is_fullscreen());
-        return true;
+        if (!snap.in_settings) { actions.on_toggle_fullscreen(!win->is_fullscreen()); return true; }
+        return false;
     });
     fm.register_shortcut({ktui::LogicalKey::escape}, [&]() {
+        if (snap.in_settings) {
+            set_settings_page(false);
+            return true;
+        }
         if (win->is_fullscreen()) {
             actions.on_toggle_fullscreen(false);
             return true;
@@ -461,16 +422,109 @@ int main(int argc, char** argv) {
         std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoBottomBar>>(bottom_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_bottom_bar);
 
+    ktui::WidgetPtr viewer_page = ktui::Visibility {
+        ktui::HStack {
+            ktui::Expanded { std::move(canvas_w) },
+            std::move(info_panel)
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(0.0f)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_viewer);
+
+    ktui::WidgetPtr settings_page = ktui::Visibility {
+        ktui::ScrollView {
+            ktui::Box {
+                ktui::VStack {
+                    ktui::Text("设置")
+                        .font_size(24.0f)
+                        .font_weight(ktui::FontWeight::SemiBold),
+                    ktui::Text("外观与显示")
+                        .font_size(13.0f)
+                        .font_weight(ktui::FontWeight::SemiBold)
+                        .color(ktui::ThemeContext::current().colors.text_secondary),
+                    ktui::SettingsCard("深色模式")
+                        .description("在深色与浅色 Fluent 2 主题之间即时切换")
+                        .child(
+                            ktui::ToggleSwitch()
+                                .checked(is_dark_state.get())
+                                .on_change([&](bool dark) {
+                                    snap.is_dark = dark;
+                                    app.set_theme(dark ? ktui::Theme::dark() : ktui::Theme::light());
+                                    sync_chrome();
+                                })
+                                .bind_two_way(is_dark_state)
+                        ),
+                    ktui::SettingsCard("窗口背景材质")
+                        .description("切换 Windows 11 云母效果或纯色背景")
+                        .child(
+                            ktui::ComboBox {
+                                ktui::ComboBoxItem("Mica 云母"),
+                                ktui::ComboBoxItem("MicaAlt 深层云母"),
+                                ktui::ComboBoxItem("纯色背景")
+                            }
+                            .selected_index(backdrop_idx_state.get())
+                            .width(164.0f)
+                            .on_change([&](int idx, const std::string&) {
+                                static constexpr ktui::WindowBackdrop kMap[] = {
+                                    ktui::WindowBackdrop::Mica,
+                                    ktui::WindowBackdrop::MicaAlt,
+                                    ktui::WindowBackdrop::None
+                                };
+                                if (idx >= 0 && idx < 3) {
+                                    win->set_backdrop(kMap[idx]);
+                                    win->request_redraw();
+                                }
+                            })
+                            .bind_two_way(backdrop_idx_state)
+                        ),
+                    ktui::Text("窗口行为")
+                        .font_size(13.0f)
+                        .font_weight(ktui::FontWeight::SemiBold)
+                        .color(ktui::ThemeContext::current().colors.text_secondary),
+                    ktui::SettingsCard("窗口置顶")
+                        .description("使 KPhoto 始终保持在其他窗口最前方")
+                        .child(
+                            ktui::ToggleSwitch()
+                                .checked(always_on_top_state.get())
+                                .on_change([&](bool on) {
+                                    snap.always_on_top = on;
+                                    win->set_always_on_top(on);
+                                    sync_chrome();
+                                })
+                                .bind_two_way(always_on_top_state)
+                        ),
+                    ktui::Text("关于")
+                        .font_size(13.0f)
+                        .font_weight(ktui::FontWeight::SemiBold)
+                        .color(ktui::ThemeContext::current().colors.text_secondary),
+                    ktui::SettingsExpander("KPhoto")
+                        .description("v" KPHOTO_APP_VERSION " — 轻量、快速的跨平台照片查看器")
+                        .expanded(true)
+                        .items({
+                            ktui::SettingsCard("纯 CPU 渲染引擎")
+                                .description("基于 KerneTile Pure-GDI 16×16 瓦片光栅器，零 D3D12 依赖")
+                                .is_nested(true),
+                            ktui::SettingsCard("内置跨平台解码器")
+                                .description("支持 JPEG / PNG / WebP(含动图) / GIF / BMP / QOI / ICO / SVG / TGA / PSD / HDR / RAW 预览")
+                                .is_nested(true)
+                        })
+                }
+                .align_items(ktui::AlignItems::Stretch)
+                .spacing(12.0f)
+            }
+            .padding(20.0f, 36.0f, 32.0f, 36.0f)
+        }
+    }.visible(false).bind(&ktui::RenderVisibility::set_visible, in_settings_state);
+
     win->set_content(
         ktui::VStack {
             std::move(top_bar_w),
             ktui::Expanded {
-                ktui::HStack {
-                    ktui::Expanded { std::move(canvas_w) },
-                    std::move(info_panel)
+                ktui::ZStack {
+                    std::move(viewer_page),
+                    std::move(settings_page)
                 }
-                .align_items(ktui::AlignItems::Stretch)
-                .spacing(0.0f)
+                .fit(ktui::StackFit::Expand)
             },
             std::move(bottom_bar_w)
         }

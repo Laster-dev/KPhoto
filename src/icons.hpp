@@ -128,6 +128,14 @@ inline constexpr const char* kSvgExitFullscreen =
     "<line x1=\"4.5\" y1=\"19.5\" x2=\"10\" y2=\"14\"/>"
     "</svg>";
 
+// Back arrow for Settings page header
+inline constexpr const char* kSvgBack =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" "
+    "fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.85\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
+    "<line x1=\"19\" y1=\"12\" x2=\"5\" y2=\"12\"/>"
+    "<polyline points=\"11 6 5 12 11 18\"/>"
+    "</svg>";
+
 // Small chevron down for zoom dropdown pill
 inline constexpr const char* kSvgChevronDown =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" "

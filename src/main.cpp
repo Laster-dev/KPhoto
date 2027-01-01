@@ -232,9 +232,8 @@ int main(int argc, char** argv) {
         sync_chrome();
     };
     actions.on_toggle_fullscreen = [&](bool on) {
-        snap.is_fullscreen = on;
-        if (on) win->maximize();
-        else win->restore();
+        win->set_fullscreen(on);
+        snap.is_fullscreen = win->is_fullscreen();
         sync_chrome();
     };
     actions.on_copy_path = [&]() {
@@ -260,9 +259,9 @@ int main(int argc, char** argv) {
     bottom_bar->update(snap);
 
     win->on_resize([&](ktui::Vec2) {
-        const bool m = win->is_maximized();
-        if (snap.is_fullscreen != m) {
-            snap.is_fullscreen = m;
+        const bool fs = win->is_fullscreen();
+        if (snap.is_fullscreen != fs) {
+            snap.is_fullscreen = fs;
             sync_chrome();
         }
     });
@@ -313,13 +312,36 @@ int main(int argc, char** argv) {
         if (snap.has_image) { canvas->zoom_set_percent(100.0f); return true; }
         return false;
     });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('=')}, [&]() {
+        if (snap.has_image) { canvas->zoom_in(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('-')}, [&]() {
+        if (snap.has_image) { canvas->zoom_out(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('c'), true, true}, [&]() {
+        if (snap.has_image) { actions.on_copy_path(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('e'), true, true}, [&]() {
+        if (snap.has_image) { actions.on_reveal_in_explorer(); return true; }
+        return false;
+    });
     fm.register_shortcut({ktui::LogicalKeyboardKey('i')}, [&]() {
         actions.on_toggle_info(!snap.info_open);
         return true;
     });
     fm.register_shortcut({ktui::LogicalKey::f11}, [&]() {
-        actions.on_toggle_fullscreen(!snap.is_fullscreen);
+        actions.on_toggle_fullscreen(!win->is_fullscreen());
         return true;
+    });
+    fm.register_shortcut({ktui::LogicalKey::escape}, [&]() {
+        if (win->is_fullscreen()) {
+            actions.on_toggle_fullscreen(false);
+            return true;
+        }
+        return false;
     });
 
     auto info_panel = ktui::Visibility {

@@ -71,6 +71,7 @@ private:
     };
 
     void rebuild_layout();
+    void setup_behavior();
     int hit_test(ktui::PointF p) const noexcept;
     void trigger(int id, const ktui::Rect& rect);
     void open_more_menu(const ktui::Rect& anchor_rect);
@@ -80,6 +81,7 @@ private:
     std::vector<Btn> m_btns;
     int m_hovered{-1};
     int m_pressed{-1};
+    ktui::TapGestureRecognizer m_tap{nullptr};
     ktui::PopupHandle m_popup;
 };
 
@@ -115,6 +117,7 @@ private:
     };
 
     void rebuild_layout();
+    void setup_behavior();
     int hit_test(ktui::PointF p) const noexcept;
     void trigger(int id, const ktui::Rect& rect);
     void open_zoom_menu(const ktui::Rect& anchor_rect);
@@ -125,6 +128,7 @@ private:
     float m_dims_x{16.0f};
     int m_hovered{-1};
     int m_pressed{-1};
+    ktui::TapGestureRecognizer m_tap{nullptr};
     ktui::PopupHandle m_popup;
 };
 

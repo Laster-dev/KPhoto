@@ -49,6 +49,49 @@ enum BottomBtnId {
 RenderPhotoTopBar::RenderPhotoTopBar(ChromeActions actions)
     : m_actions(std::move(actions)) {
     cursor_shape = ktui::CursorShape::Arrow;
+    setup_behavior();
+}
+
+void RenderPhotoTopBar::setup_behavior() {
+    m_tap.allow_pointer_predicate = [this](const ktui::PointerEvent& e) {
+        return e.button == ktui::PointerButton::Primary && hit_test(e.local_position) >= 0;
+    };
+    m_tap.on_tap_down = [this](const ktui::PointerEvent& e) {
+        m_pressed = hit_test(e.local_position);
+        mark_needs_paint();
+    };
+    m_tap.on_tap = [this](const ktui::PointerEvent& e) {
+        const int p = m_pressed;
+        m_pressed = -1;
+        mark_needs_paint();
+        if (p >= 0 && hit_test(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
+            trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
+        }
+    };
+    m_tap.on_tap_cancel = [this]() {
+        if (m_pressed != -1) {
+            m_pressed = -1;
+            mark_needs_paint();
+        }
+    };
+    add_recognizer(&m_tap);
+
+    on_pointer_hover = [this](ktui::PointerEvent& e) {
+        const int h = hit_test(e.local_position);
+        if (h != m_hovered) {
+            m_hovered = h;
+            cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
+            mark_needs_paint();
+        }
+    };
+    on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (m_hovered != -1 || m_pressed != -1) {
+            m_hovered = -1;
+            m_pressed = -1;
+            cursor_shape = ktui::CursorShape::Arrow;
+            mark_needs_paint();
+        }
+    };
 }
 
 void RenderPhotoTopBar::update(const ChromeSnapshot& snap) {
@@ -273,44 +316,8 @@ void RenderPhotoTopBar::trigger(int id, const ktui::Rect& rect) {
 }
 
 ktui::InputMessageResult RenderPhotoTopBar::handle_input_message(const ktui::InputMessage& msg) {
-    if (msg.kind != ktui::InputMessageKind::Pointer || !msg.pointer) {
-        return ktui::InputMessageResult::Ignored;
-    }
-    const auto& ev = *msg.pointer;
-    if (ev.kind_tag == ktui::PointerEventKind::Hover || ev.kind_tag == ktui::PointerEventKind::Move) {
-        const int h = hit_test(ev.local_position);
-        if (h != m_hovered) {
-            m_hovered = h;
-            cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
-            mark_needs_paint();
-        }
-        return (h >= 0 || m_pressed >= 0) ? ktui::InputMessageResult::Handled : ktui::InputMessageResult::Ignored;
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Exit) {
-        if (m_hovered != -1 || m_pressed != -1) {
-            m_hovered = -1;
-            m_pressed = -1;
-            cursor_shape = ktui::CursorShape::Arrow;
-            mark_needs_paint();
-        }
-        return ktui::InputMessageResult::Ignored;
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
-        const int h = hit_test(ev.local_position);
-        if (h >= 0) {
-            m_pressed = h;
-            mark_needs_paint();
-            return ktui::InputMessageResult::Handled;
-        }
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Up && m_pressed >= 0) {
-        const int p = m_pressed;
-        m_pressed = -1;
-        mark_needs_paint();
-        if (hit_test(ev.local_position) == p && p < static_cast<int>(m_btns.size())) {
-            trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
-        }
-        return ktui::InputMessageResult::Handled;
+    if (msg.kind == ktui::InputMessageKind::Pointer) {
+        return route_pointer_input(msg);
     }
     return ktui::InputMessageResult::Ignored;
 }
@@ -320,6 +327,49 @@ ktui::InputMessageResult RenderPhotoTopBar::handle_input_message(const ktui::Inp
 RenderPhotoBottomBar::RenderPhotoBottomBar(ChromeActions actions)
     : m_actions(std::move(actions)) {
     cursor_shape = ktui::CursorShape::Arrow;
+    setup_behavior();
+}
+
+void RenderPhotoBottomBar::setup_behavior() {
+    m_tap.allow_pointer_predicate = [this](const ktui::PointerEvent& e) {
+        return e.button == ktui::PointerButton::Primary && hit_test(e.local_position) >= 0;
+    };
+    m_tap.on_tap_down = [this](const ktui::PointerEvent& e) {
+        m_pressed = hit_test(e.local_position);
+        mark_needs_paint();
+    };
+    m_tap.on_tap = [this](const ktui::PointerEvent& e) {
+        const int p = m_pressed;
+        m_pressed = -1;
+        mark_needs_paint();
+        if (p >= 0 && hit_test(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
+            trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
+        }
+    };
+    m_tap.on_tap_cancel = [this]() {
+        if (m_pressed != -1) {
+            m_pressed = -1;
+            mark_needs_paint();
+        }
+    };
+    add_recognizer(&m_tap);
+
+    on_pointer_hover = [this](ktui::PointerEvent& e) {
+        const int h = hit_test(e.local_position);
+        if (h != m_hovered) {
+            m_hovered = h;
+            cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
+            mark_needs_paint();
+        }
+    };
+    on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (m_hovered != -1 || m_pressed != -1) {
+            m_hovered = -1;
+            m_pressed = -1;
+            cursor_shape = ktui::CursorShape::Arrow;
+            mark_needs_paint();
+        }
+    };
 }
 
 void RenderPhotoBottomBar::update(const ChromeSnapshot& snap) {
@@ -533,44 +583,8 @@ void RenderPhotoBottomBar::trigger(int id, const ktui::Rect& rect) {
 }
 
 ktui::InputMessageResult RenderPhotoBottomBar::handle_input_message(const ktui::InputMessage& msg) {
-    if (msg.kind != ktui::InputMessageKind::Pointer || !msg.pointer) {
-        return ktui::InputMessageResult::Ignored;
-    }
-    const auto& ev = *msg.pointer;
-    if (ev.kind_tag == ktui::PointerEventKind::Hover || ev.kind_tag == ktui::PointerEventKind::Move) {
-        const int h = hit_test(ev.local_position);
-        if (h != m_hovered) {
-            m_hovered = h;
-            cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
-            mark_needs_paint();
-        }
-        return (h >= 0 || m_pressed >= 0) ? ktui::InputMessageResult::Handled : ktui::InputMessageResult::Ignored;
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Exit) {
-        if (m_hovered != -1 || m_pressed != -1) {
-            m_hovered = -1;
-            m_pressed = -1;
-            cursor_shape = ktui::CursorShape::Arrow;
-            mark_needs_paint();
-        }
-        return ktui::InputMessageResult::Ignored;
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
-        const int h = hit_test(ev.local_position);
-        if (h >= 0) {
-            m_pressed = h;
-            mark_needs_paint();
-            return ktui::InputMessageResult::Handled;
-        }
-    }
-    if (ev.kind_tag == ktui::PointerEventKind::Up && m_pressed >= 0) {
-        const int p = m_pressed;
-        m_pressed = -1;
-        mark_needs_paint();
-        if (hit_test(ev.local_position) == p && p < static_cast<int>(m_btns.size())) {
-            trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
-        }
-        return ktui::InputMessageResult::Handled;
+    if (msg.kind == ktui::InputMessageKind::Pointer) {
+        return route_pointer_input(msg);
     }
     return ktui::InputMessageResult::Ignored;
 }

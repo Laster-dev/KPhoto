@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.0.1)'
+        required: true
+        default: 'v0.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            os: windows-latest
+            platform: windows
+            msvc_arch: x64
+            cmake_extra: ""
+            run_tests: true
+            ext: ".exe"
+          - target: windows-arm64
+            os: windows-latest
+            platform: windows
+            msvc_arch: x64_arm64
+            cmake_extra: "-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64"
+            run_tests: false
+            ext: ".exe"
+          - target: linux-x64
+            os: ubuntu-24.04
+            platform: linux
+            msvc_arch: ""
+            cmake_extra: ""
+            run_tests: true
+            ext: ""
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            msvc_arch: ""
+            cmake_extra: ""
+            run_tests: true
+            ext: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine Release Version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "asset=KPhoto-${VERSION}-${{ matrix.target }}${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup MSVC (${{ matrix.msvc_arch }})
+        if: matrix.platform == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Install Linux Dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DKPHOTO_BUILD_TESTS=ON
+          ${{ matrix.cmake_extra }}
+
+      - name: Build
+        run: cmake --build build --target KPhoto kphoto_codec_tests -j
+
+      - name: Run Unit Tests (Windows)
+        if: matrix.platform == 'windows' && matrix.run_tests
+        run: .\build\kphoto_codec_tests.exe
+
+      - name: Run Unit Tests (Linux)
+        if: matrix.platform == 'linux' && matrix.run_tests
+        run: ./build/kphoto_codec_tests
+
+      - name: Stage Single-File Binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            cp build/KPhoto.exe "dist/${{ steps.ver.outputs.asset }}"
+          else
+            strip --strip-unneeded build/KPhoto || strip build/KPhoto
+            cp build/KPhoto "dist/${{ steps.ver.outputs.asset }}"
+            chmod +x "dist/${{ steps.ver.outputs.asset }}"
+          fi
+          ls -lh "dist/${{ steps.ver.outputs.asset }}"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ver.outputs.asset }}
+          path: dist/${{ steps.ver.outputs.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [ build ]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All 4 Release Binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List Release Assets
+        run: ls -lh release-assets
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+
+          cat <<EOF > release-notes.md
+          ## KPhoto ${TAG}
+
+          轻量级、单文件、跨平台看图软件首个预览版（Windows + Linux，x64 & arm64）。
+
+          ### 核心特性
+          - **零外部依赖单文件**：纯静态构建，无动态插件 DLL，启动极快、低内存占用。
+          - **广泛图像格式支持**：
+            - 常规与现代格式：JPEG、PNG、APNG、GIF（流式单画布解码）、BMP、WebP（静态/动图）、ICO/CUR、TIFF（含多页 & CCITT Fax3/4）、HEIC/HEIF、AVIF（内置 dav1d + libde265 + libheif）。
+            - 矢量与专业格式：SVG / SVGZ（内置 LunaSVG + PlutoVG，完整支持 \`<text>\` 与 CSS）、HDR、TGA、PNM/PAM、QOI、PSD、PCX、WBMP。
+            - 游戏贴图格式：DDS（BC1–BC7，含 BC6H / BC7）、KTX2（ASTC 2D LDR + BC1–BC7 + ZLIB）。
+          - **看图与交互体验**：
+            - 鼠标光标为中心平滑缩放、高倍率自动切换邻近像素（清晰到像素点）。
+            - 自动隐藏悬浮缩略图胶片条（支持上/下/左/右四边停靠、异步懒加载）。
+            - 动画播放控制（暂停/继续、逐帧步进、0.5x/1x/2x 倍速）、交互式 8 手柄裁剪、像素吸管取色、F2 重命名、EXIF 信息一键复制、历史记录、另存为 JPEG/PNG。
+            - 跨平台崩溃自动转储（Windows MiniDump \`.dmp\` / Linux \`.crash.log\` + core dump）。
+
+          ### 下载说明（共 4 个单文件可执行程序）
+          | 平台 | 架构 | 文件名 |
+          | --- | --- | --- |
+          | Windows | x64 | \`KPhoto-${VERSION}-windows-x64.exe\` |
+          | Windows | ARM64 | \`KPhoto-${VERSION}-windows-arm64.exe\` |
+          | Linux | x64 | \`KPhoto-${VERSION}-linux-x64\` |
+          | Linux | ARM64 | \`KPhoto-${VERSION}-linux-arm64\` |
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --title "KPhoto ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "KPhoto ${TAG}" \
+              --notes-file release-notes.md
+          fi

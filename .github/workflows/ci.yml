@@ -11,6 +11,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - name: Configure (MSVC Release)
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_BUILD_TESTS=ON
       - name: Build
@@ -19,27 +22,14 @@ jobs:
         run: .\build\kphoto_codec_tests.exe
 
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config libpangocairo-1.0-dev libx11-dev
+          sudo apt-get install -y ninja-build pkg-config libpango1.0-dev libcairo2-dev libx11-dev
       - name: Configure (Linux Release)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_BUILD_TESTS=ON
-      - name: Build
-        run: cmake --build build --target KPhoto kphoto_codec_tests -j
-      - name: Run Unit Tests
-        run: ./build/kphoto_codec_tests
-
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Build Tools
-        run: brew install ninja
-      - name: Configure (macOS Release)
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKPHOTO_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --target KPhoto kphoto_codec_tests -j

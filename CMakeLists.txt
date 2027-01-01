@@ -3,7 +3,7 @@ if (NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum policy version for bundled third-party CMakeLists")
 endif()
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF CACHE BOOL "Do not treat third-party compiler warnings as errors" FORCE)
-project(KPhoto VERSION 0.1.0 LANGUAGES C CXX)
+project(KPhoto VERSION 0.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,6 +77,15 @@ if (MSVC)
             $<$<CONFIG:Release>:/INCREMENTAL:NO>
         )
     endif()
+elseif (UNIX AND NOT APPLE)
+    add_compile_options(
+        $<$<CONFIG:Release>:-Os>
+        $<$<CONFIG:Release>:-ffunction-sections>
+        $<$<CONFIG:Release>:-fdata-sections>
+    )
+    add_link_options(
+        $<$<CONFIG:Release>:-Wl,--gc-sections>
+    )
 endif()
 
 include(FetchContent)
@@ -305,6 +314,8 @@ if (KPHOTO_ENABLE_LUNASVG)
     kphoto_configure_third_party_target(lunasvg)
     if (MSVC)
         target_compile_options(lunasvg PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
+    elseif (UNIX AND NOT APPLE)
+        target_compile_options(lunasvg PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     endif()
 endif()
 
@@ -605,7 +616,7 @@ if (MSVC)
         set_target_properties(kernetile_sdk PROPERTIES STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
     endif()
 elseif (UNIX AND NOT APPLE)
-    target_compile_options(kernetile_sdk PRIVATE -w)
+    target_compile_options(kernetile_sdk PRIVATE -w $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(KPHOTO_PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
     target_link_libraries(kernetile_sdk PUBLIC PkgConfig::KPHOTO_PANGOCAIRO X11 pthread dl m)
@@ -670,6 +681,8 @@ if (KPHOTO_ENABLE_HEIF_AVIF)
 endif()
 if (MSVC)
     target_compile_options(kphoto_codecs PRIVATE /bigobj $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
+elseif (UNIX AND NOT APPLE)
+    target_compile_options(kphoto_codecs PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
 endif()
 
 # ==================== KPhoto Executable ====================
@@ -706,6 +719,7 @@ if (MSVC)
         $<$<CONFIG:Release>:ucrt.lib>
     )
 elseif (UNIX AND NOT APPLE)
+    target_compile_options(KPhoto PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     target_link_libraries(KPhoto PRIVATE X11 pthread dl m)
 endif()
 

@@ -27,7 +27,7 @@
 #endif
 
 #ifndef KPHOTO_APP_VERSION
-#define KPHOTO_APP_VERSION "0.1.0"
+#define KPHOTO_APP_VERSION "0.0.1"
 #endif
 
 namespace kphoto {
@@ -187,10 +187,14 @@ LONG WINAPI unhandled_exception_filter(EXCEPTION_POINTERS* ep) {
 }
 
 void trigger_synthetic_crash_dump(DWORD code) {
+#if defined(_MSC_VER)
     __try {
         ::RaiseException(code, 0, 0, nullptr);
     } __except (write_win32_crash_files(GetExceptionInformation()), EXCEPTION_EXECUTE_HANDLER) {
     }
+#else
+    write_win32_crash_files(nullptr);
+#endif
     ::TerminateProcess(::GetCurrentProcess(), code);
 }
 

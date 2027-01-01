@@ -19,7 +19,9 @@ public:
 
     void set_on_zoom_changed(std::function<void(float)> cb) { m_on_zoom_changed = std::move(cb); }
     void set_on_open_requested(std::function<void()> cb) { m_on_open_requested = std::move(cb); }
+    void set_on_edge_hover(std::function<void(bool near_bottom)> cb) { m_on_edge_hover = std::move(cb); }
 
+    void set_fullscreen_mode(bool fs);
     void zoom_in();
     void zoom_out();
     void zoom_fit();
@@ -44,6 +46,8 @@ private:
     void notify_zoom();
 
     std::shared_ptr<DecodedImage> m_image;
+    bool m_fullscreen_mode{false};
+    bool m_edge_bottom_active{false};
     bool m_fit_mode{true};
     float m_scale{1.0f};
     ktui::Vec2 m_pan{0.0f, 0.0f};
@@ -57,6 +61,7 @@ private:
 
     std::function<void(float)> m_on_zoom_changed;
     std::function<void()> m_on_open_requested;
+    std::function<void(bool)> m_on_edge_hover;
 };
 
 class PhotoCanvasWidget final : public ktui::Widget {

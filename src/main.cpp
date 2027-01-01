@@ -126,6 +126,8 @@ int main(int argc, char** argv) {
     kphoto::CodecRegistry codecs;
     kphoto::FolderNavigator navigator;
     kphoto::ChromeSnapshot snap{};
+    ktui::State<bool> show_top_bar{true};
+    ktui::State<bool> show_bottom_bar{true};
     ktui::State<bool> info_panel_open{false};
     ktui::State<std::string> info_body{"打开图片后，此处将显示格式、分辨率、文件大小及 EXIF 拍摄参数。"};
 
@@ -193,6 +195,12 @@ int main(int argc, char** argv) {
         update_zoom_readout(z);
     });
     canvas->set_on_open_requested(trigger_open_dialog);
+    canvas->set_on_edge_hover([&](bool near_bottom) {
+        if (win->is_fullscreen()) {
+            show_bottom_bar.set(near_bottom);
+            win->request_redraw();
+        }
+    });
 
     kphoto::ChromeActions actions;
     actions.on_open = trigger_open_dialog;
@@ -233,7 +241,16 @@ int main(int argc, char** argv) {
     };
     actions.on_toggle_fullscreen = [&](bool on) {
         win->set_fullscreen(on);
-        snap.is_fullscreen = win->is_fullscreen();
+        const bool fs = win->is_fullscreen();
+        snap.is_fullscreen = fs;
+        win->set_show_titlebar(!fs);
+        show_top_bar.set(!fs);
+        show_bottom_bar.set(!fs);
+        if (fs) {
+            snap.info_open = false;
+            info_panel_open.set(false);
+        }
+        canvas->set_fullscreen_mode(fs);
         sync_chrome();
     };
     actions.on_copy_path = [&]() {
@@ -262,12 +279,17 @@ int main(int argc, char** argv) {
         const bool fs = win->is_fullscreen();
         if (snap.is_fullscreen != fs) {
             snap.is_fullscreen = fs;
+            win->set_show_titlebar(!fs);
+            show_top_bar.set(!fs);
+            show_bottom_bar.set(!fs);
+            canvas->set_fullscreen_mode(fs);
             sync_chrome();
         }
     });
 
-    // Native caption drag over empty top bar area; native - □ × and resize borders are handled by KerneTile
-    win->set_custom_hit_test([top_bar](ktui::PointF p) -> ktui::TitlebarHitTest {
+    // Native caption drag over empty top bar area (disabled in pure-image fullscreen)
+    win->set_custom_hit_test([w = win.get(), top_bar](ktui::PointF p) -> ktui::TitlebarHitTest {
+        if (w->is_fullscreen()) return ktui::TitlebarHitTest::Client;
         if (p.y >= 0.0f && p.y < 44.0f) {
             if (top_bar && top_bar->is_interactive_at(p)) {
                 return ktui::TitlebarHitTest::Client;
@@ -371,9 +393,13 @@ int main(int argc, char** argv) {
     .visible(false)
     .bind(&ktui::RenderVisibility::set_visible, info_panel_open);
 
-    ktui::WidgetPtr top_bar_w = std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoTopBar>>(top_bar);
+    ktui::WidgetPtr top_bar_w = ktui::Visibility {
+        std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoTopBar>>(top_bar)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_top_bar);
     ktui::WidgetPtr canvas_w = std::make_shared<kphoto::PhotoCanvasWidget>(canvas);
-    ktui::WidgetPtr bottom_bar_w = std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoBottomBar>>(bottom_bar);
+    ktui::WidgetPtr bottom_bar_w = ktui::Visibility {
+        std::make_shared<kphoto::SharedNodeWidget<kphoto::RenderPhotoBottomBar>>(bottom_bar)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, show_bottom_bar);
 
     win->set_content(
         ktui::VStack {

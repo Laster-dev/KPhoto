@@ -29,17 +29,35 @@ void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
     notify_zoom();
 }
 
+void RenderPhotoCanvas::set_fullscreen_mode(bool fs) {
+    if (m_fullscreen_mode == fs) return;
+    m_fullscreen_mode = fs;
+    m_edge_bottom_active = false;
+    if (m_fit_mode) {
+        m_pan = {0.0f, 0.0f};
+        m_scale = compute_fit_scale();
+    } else {
+        clamp_pan();
+    }
+    mark_needs_paint();
+    notify_zoom();
+}
+
 float RenderPhotoCanvas::compute_fit_scale() const noexcept {
     if (!m_image || !m_image->ok()) return 1.0f;
     const ktui::Vec2 sz = size();
-    const float vw = std::max(1.0f, sz.x - kFitMargin * 2.0f);
-    const float vh = std::max(1.0f, sz.y - kFitMargin * 2.0f);
+    const float margin = m_fullscreen_mode ? 0.0f : kFitMargin;
+    const float vw = std::max(1.0f, sz.x - margin * 2.0f);
+    const float vh = std::max(1.0f, sz.y - margin * 2.0f);
     const float iw = static_cast<float>(m_image->original_width);
     const float ih = static_cast<float>(m_image->original_height);
     if (iw <= 0.0f || ih <= 0.0f) return 1.0f;
     const float s = std::min(vw / iw, vh / ih);
-    // Avoid upscaling tiny icons by default in fit mode (except SVG)
-    return m_image->is_svg ? std::clamp(s, kMinZoom, 4.0f) : std::clamp(std::min(1.0f, s), kMinZoom, kMaxZoom);
+    // In fullscreen, allow fitting small images nicely up to screen; in windowed mode keep 1:1 cap for tiny raster icons
+    if (m_fullscreen_mode || m_image->is_svg) {
+        return std::clamp(s, kMinZoom, kMaxZoom);
+    }
+    return std::clamp(std::min(1.0f, s), kMinZoom, kMaxZoom);
 }
 
 float RenderPhotoCanvas::effective_scale() const noexcept {
@@ -166,8 +184,11 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
     const ktui::Vec2 sz = size();
     const ktui::Rect bounds = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
 
-    // Borderless full-bleed canvas over Mica backdrop (matching Windows 11 Photos)
+    // Borderless full-bleed canvas (pure cinema black in fullscreen, transparent over Mica in windowed mode)
     ctx.push_clip(bounds, 0.0f);
+    if (m_fullscreen_mode) {
+        ctx.draw_rect(bounds, ktui::Color{0.0f, 0.0f, 0.0f, 1.0f}, 0.0f, 0.0f);
+    }
 
     if (!m_image) {
         const std::string title = "KPhoto";
@@ -269,6 +290,16 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
     }
 
     const auto& ev = *msg.pointer;
+
+    if (m_fullscreen_mode && m_on_edge_hover &&
+        (ev.kind_tag == ktui::PointerEventKind::Hover || ev.kind_tag == ktui::PointerEventKind::Move)) {
+        const float h = size().y;
+        const bool near_bot = (h > 80.0f && ev.local_position.y >= h - 56.0f);
+        if (near_bot != m_edge_bottom_active) {
+            m_edge_bottom_active = near_bot;
+            m_on_edge_hover(near_bot);
+        }
+    }
 
     if (ev.kind_tag == ktui::PointerEventKind::Scroll) {
         if (!m_image || !m_image->ok()) return ktui::InputMessageResult::Ignored;

@@ -177,7 +177,12 @@ template <typename RenderT>
 class SharedNodeWidget final : public ktui::Widget {
 public:
     explicit SharedNodeWidget(std::shared_ptr<RenderT> node) : m_node(std::move(node)) {}
-    std::shared_ptr<ktui::RenderBox> create_render_node() override { return m_node; }
+    std::shared_ptr<ktui::RenderBox> create_render_node() override {
+        if (m_node && m_node->parent()) {
+            m_node->parent()->remove_child(m_node.get());
+        }
+        return m_node;
+    }
     void update_render_node(std::shared_ptr<ktui::RenderBox>) override {}
 private:
     std::shared_ptr<RenderT> m_node;

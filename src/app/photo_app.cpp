@@ -67,8 +67,12 @@ void PhotoApp::update_filmstrip_visibility(bool force_rebuild) {
     m_filmstrip_revealed.set(false);
     m_filmstrip_handle_visible.set(available && mode == FilmstripMode::AutoHide);
 
-    // Detach old viewer subtree before re-attaching shared m_canvas into new native KTUI layout
+    // Detach old viewer subtree and explicitly unlink shared m_canvas before re-parenting
+    // (prevents old parent keeping a dangling child pointer if still held briefly by hover/overlay refs)
     m_viewer_host->set_child_box(nullptr);
+    if (m_canvas && m_canvas->parent()) {
+        m_canvas->parent()->remove_child(m_canvas.get());
+    }
     ktui::WidgetPtr viewer_w = m_filmstrip->build_viewer_widget(
         std::make_shared<PhotoCanvasWidget>(m_canvas),
         available,

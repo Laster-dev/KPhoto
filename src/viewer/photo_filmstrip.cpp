@@ -17,18 +17,13 @@ constexpr float kFloatEdgePad = 16.0f;
 constexpr float kTriggerZone = 76.0f;
 constexpr float kKeepZone = RenderPhotoFilmstrip::kStripThickness + kFloatMargin + 32.0f;
 constexpr int kHideGraceDelayMs = 280;
-constexpr float kRevealAnimSec = 0.10f;
-constexpr float kHideAnimSec = 0.12f;
-constexpr float kSlideDistancePx = 12.0f;
+constexpr float kSpringStiffness = 480.0f; // Crisp, responsive launch
+constexpr float kSpringDamping = 36.0f;    // ζ ≈ 0.82: silky settle with seamless mid-flight reversal
+constexpr float kSlideDistancePx = 16.0f;
 constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
 constexpr size_t kMaxCachedThumbs = 96;
 
 std::atomic<uint64_t> g_thumb_cache_key_seq{0x4B50544800000001ULL};
-
-inline float ease_out_cubic(float t) noexcept {
-    const float u = 1.0f - std::clamp(t, 0.0f, 1.0f);
-    return 1.0f - u * u * u;
-}
 
 const uint8_t* active_pixels_of(const ktui::ImageBuffer& img) noexcept {
     if (!img.frames.empty() && !img.frames.front().pixels.empty()) {
@@ -685,6 +680,7 @@ void RenderViewerSplit::set_target_revealed(bool revealed) {
     }
     if (!ktui::MotionSettings::animations_enabled()) {
         m_reveal_progress = revealed ? 1.0f : 0.0f;
+        m_reveal_velocity = 0.0f;
         layout_floating_filmstrip(revealed);
         if (m_filmstrip) m_filmstrip->set_opacity(m_reveal_progress);
         mark_needs_paint();
@@ -706,14 +702,17 @@ void RenderViewerSplit::set_filmstrip_config(bool available, FilmstripMode mode,
     if (!m_available || m_mode == FilmstripMode::Hidden) {
         m_target_revealed = false;
         m_reveal_progress = 0.0f;
+        m_reveal_velocity = 0.0f;
     } else if (m_mode == FilmstripMode::Docked) {
         m_target_revealed = true;
         m_reveal_progress = 1.0f;
+        m_reveal_velocity = 0.0f;
     } else {
         // AutoHide: start collapsed until pointer approaches the docked edge
         if (changed) {
             m_target_revealed = false;
             m_reveal_progress = 0.0f;
+            m_reveal_velocity = 0.0f;
         }
     }
 
@@ -738,7 +737,8 @@ bool RenderViewerSplit::needs_tick() const noexcept {
     const float target = (m_available && m_mode == FilmstripMode::AutoHide && m_target_revealed)
         ? 1.0f
         : ((m_available && m_mode == FilmstripMode::Docked) ? 1.0f : 0.0f);
-    if (m_available && m_mode == FilmstripMode::AutoHide && std::abs(m_reveal_progress - target) > 0.001f) {
+    if (m_available && m_mode == FilmstripMode::AutoHide &&
+        (std::abs(m_reveal_progress - target) > 0.002f || std::abs(m_reveal_velocity) > 0.01f)) {
         return true;
     }
     if (m_filmstrip && m_filmstrip->needs_scroll_tick()) return true;
@@ -772,21 +772,29 @@ bool RenderViewerSplit::tick() {
 
     if (m_available && m_mode == FilmstripMode::AutoHide) {
         const float target = m_target_revealed ? 1.0f : 0.0f;
-        if (std::abs(m_reveal_progress - target) > 0.001f) {
+        if (std::abs(m_reveal_progress - target) > 0.002f || std::abs(m_reveal_velocity) > 0.01f) {
             if (!ktui::MotionSettings::animations_enabled()) {
                 m_reveal_progress = target;
+                m_reveal_velocity = 0.0f;
             } else {
-                const float dur = (target > m_reveal_progress) ? kRevealAnimSec : kHideAnimSec;
-                const float step = dt / std::max(0.01f, dur);
-                if (target > m_reveal_progress) {
-                    m_reveal_progress = std::min(1.0f, m_reveal_progress + step);
-                } else {
-                    m_reveal_progress = std::max(0.0f, m_reveal_progress - step);
+                // Sub-stepped semi-implicit Euler spring integration (unconditionally stable)
+                float rem = dt;
+                while (rem > 0.0f) {
+                    const float h = std::min(rem, 0.004f);
+                    const float force = kSpringStiffness * (target - m_reveal_progress)
+                                      - kSpringDamping * m_reveal_velocity;
+                    m_reveal_velocity += force * h;
+                    m_reveal_progress += m_reveal_velocity * h;
+                    rem -= h;
+                }
+                if (std::abs(target - m_reveal_progress) <= 0.002f && std::abs(m_reveal_velocity) <= 0.01f) {
+                    m_reveal_progress = target;
+                    m_reveal_velocity = 0.0f;
                 }
             }
-            const float eased = ease_out_cubic(m_reveal_progress);
-            if (m_filmstrip) m_filmstrip->set_opacity(eased);
-            if (m_reveal_progress <= 0.001f) {
+            const float alpha = std::clamp(m_reveal_progress, 0.0f, 1.0f);
+            if (m_filmstrip) m_filmstrip->set_opacity(alpha);
+            if (!m_target_revealed && alpha <= 0.002f && std::abs(m_reveal_velocity) <= 0.01f) {
                 layout_floating_filmstrip(false);
             }
             mark_needs_paint();
@@ -813,8 +821,9 @@ bool RenderViewerSplit::pointer_in_edge_zone(ktui::PointF p, float zone) const n
     }
 }
 
-ktui::Vec2 RenderViewerSplit::floating_slide_offset(float eased_progress) const noexcept {
-    const float slide = std::round((1.0f - std::clamp(eased_progress, 0.0f, 1.0f)) * kSlideDistancePx);
+ktui::Vec2 RenderViewerSplit::floating_slide_offset(float spring_pos) const noexcept {
+    // Allow subtle spring settle past 1.0 while clamping negative slide
+    const float slide = std::round((1.0f - std::clamp(spring_pos, 0.0f, 1.06f)) * kSlideDistancePx);
     switch (m_position) {
         case FilmstripPosition::Left:   return {-slide, 0.0f};
         case FilmstripPosition::Right:  return {slide, 0.0f};
@@ -886,9 +895,9 @@ void RenderViewerSplit::layout_children() {
             m_canvas->layout(ktui::BoxConstraints{w, w, h, h});
             m_canvas->set_offset({0.0f, 0.0f});
         }
-        const bool vis = m_target_revealed || m_reveal_progress > 0.001f;
+        const bool vis = m_target_revealed || m_reveal_progress > 0.002f;
         layout_floating_filmstrip(vis);
-        if (m_filmstrip) m_filmstrip->set_opacity(ease_out_cubic(m_reveal_progress));
+        if (m_filmstrip) m_filmstrip->set_opacity(std::clamp(m_reveal_progress, 0.0f, 1.0f));
         return;
     }
 
@@ -1000,13 +1009,13 @@ void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
         return;
     }
 
-    // AutoHide mode: subtle edge handle when collapsed, frosted floating pill when revealed/animating
-    const float eased = ease_out_cubic(m_reveal_progress);
-    if (eased < 0.99f) {
-        paint_edge_handle(ctx, 1.0f - eased);
+    // AutoHide mode: subtle edge handle when collapsed, frosted floating pill driven by physics spring
+    const float alpha = std::clamp(m_reveal_progress, 0.0f, 1.0f);
+    if (alpha < 0.99f) {
+        paint_edge_handle(ctx, 1.0f - alpha);
     }
-    if (eased > 0.01f && m_filmstrip) {
-        const ktui::Vec2 slide = floating_slide_offset(eased);
+    if (alpha > 0.01f && m_filmstrip) {
+        const ktui::Vec2 slide = floating_slide_offset(m_reveal_progress);
         const ktui::Vec2 off = m_filmstrip->offset();
         ktui::PaintContext::OffsetScope scope(ctx, ktui::Vec2{off.x + slide.x, off.y + slide.y});
         m_filmstrip->paint(ctx);

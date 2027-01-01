@@ -185,7 +185,8 @@ private:
 
     bool m_target_revealed{false};
     bool m_handle_hot{false};
-    float m_reveal_progress{0.0f}; // 0.0 = hidden, 1.0 = fully visible
+    float m_reveal_progress{0.0f}; // spring position: 0.0 = hidden, 1.0 = fully visible
+    float m_reveal_velocity{0.0f}; // spring velocity (units/sec) for seamless interruption
     PendingTimer m_pending_timer{PendingTimer::None};
     std::chrono::steady_clock::time_point m_timer_deadline{};
     std::chrono::steady_clock::time_point m_last_tick_time{};

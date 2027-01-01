@@ -8,8 +8,7 @@ namespace kphoto {
 
 namespace {
 
-constexpr float kThumbImageSz = 54.0f;
-constexpr float kThumbTileSz = 60.0f;
+constexpr float kThumbImageSz = 56.0f;
 constexpr float kThumbGap = 6.0f;
 constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
 constexpr size_t kMaxStripItems = 200;
@@ -225,7 +224,7 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
     const bool floating = (mode == FilmstripMode::AutoHide);
     const int cur_sel = m_selected_idx.get();
 
-    // Build native KTUI thumbnail tiles (ktui::Box + ktui::Image)
+    // Build native KTUI thumbnail tiles (clean borderless ktui::Image inside click wrapper)
     std::vector<ktui::WidgetPtr> tiles;
     tiles.reserve(m_files.size());
     for (size_t i = 0; i < m_files.size(); ++i) {
@@ -238,34 +237,23 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
             .size(kThumbImageSz, kThumbImageSz)
             .stretch(ktui::ImageStretch::UniformToFill)
             .corner_radius(6.0f)
-            .opacity(is_sel ? 1.0f : 0.80f)
+            .opacity(is_sel ? 1.0f : 0.72f)
+            .border(is_sel ? theme.colors.primary : ktui::Color{0, 0, 0, 0}, is_sel ? 2.0f : 0.0f)
             .bind(*thumb_st, [](ktui::RenderImage& img, const std::shared_ptr<ktui::ImageBuffer>& buf) {
                 img.set_source(buf);
             })
             .bind(m_selected_idx, [idx](ktui::RenderImage& img, int cur) {
-                img.set_opacity(cur == idx ? 1.0f : 0.80f);
+                const auto& t = ktui::ThemeContext::current();
+                img.set_opacity(cur == idx ? 1.0f : 0.72f);
+                img.set_border(cur == idx ? t.colors.primary : ktui::Color{0, 0, 0, 0}, cur == idx ? 2.0f : 0.0f);
             });
 
         ktui::WidgetPtr tile_w = ktui::Box { std::move(img_w) }
-            .size(kThumbTileSz, kThumbTileSz)
-            .padding(2.0f)
-            .corner_radius(8.0f)
-            .background(theme.is_dark ? ktui::Color{1, 1, 1, 0.06f} : ktui::Color{0, 0, 0, 0.05f})
-            .border(is_sel ? theme.colors.primary : ktui::Color{0, 0, 0, 0}, is_sel ? 2.0f : 0.0f)
+            .size(kThumbImageSz, kThumbImageSz)
+            .corner_radius(6.0f)
             .tactile_press(true)
-            .pointer_reveal(true)
             .on_click([this, idx]() {
                 if (m_on_select_index) m_on_select_index(idx);
-            })
-            .bind(m_selected_idx, [idx](ktui::RenderDecoratedBox& b, int cur) {
-                const auto& t = ktui::ThemeContext::current();
-                if (cur == idx) {
-                    b.set_border_color(t.colors.primary);
-                    b.set_border_width(2.0f);
-                } else {
-                    b.set_border_color(ktui::Color{0, 0, 0, 0});
-                    b.set_border_width(0.0f);
-                }
             });
 
         tiles.push_back(std::move(tile_w));
@@ -277,24 +265,32 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
 
     ktui::WidgetPtr scroll_w = ktui::ScrollView { std::move(list_w) }
         .horizontal_scroll(!vertical)
-        .overlay_scrollbar(true)
+        .scrollbar_layout_mode(ktui::ScrollBarLayoutMode::Hidden)
         .rubber_band(true)
-        .feather(true, 16.0f);
+        .feather(true, 14.0f);
+
+    const auto& theme = ktui::ThemeContext::current();
+    const ktui::Color docked_bg = theme.is_dark
+        ? ktui::Color{0.07f, 0.075f, 0.09f, 0.30f}
+        : ktui::Color{1.0f, 1.0f, 1.0f, 0.42f};
+    const ktui::Color float_bg = theme.is_dark
+        ? ktui::Color{0.09f, 0.095f, 0.115f, 0.80f}
+        : ktui::Color{0.97f, 0.975f, 0.99f, 0.86f};
 
     if (!floating) {
-        // Docked mode: 100% native HStack / VStack + theme_card Box
+        // Docked mode: clean borderless surface
         ktui::WidgetPtr docked_bar = vertical
             ? ktui::WidgetPtr(
                 ktui::Box { std::move(scroll_w) }
-                    .width(kStripThickness)
-                    .padding(8.0f, 6.0f)
-                    .theme_card(true)
+                    .width(kThumbImageSz + 14.0f)
+                    .padding(8.0f, 7.0f)
+                    .background(docked_bg)
                     .corner_radius(0.0f))
             : ktui::WidgetPtr(
                 ktui::Box { std::move(scroll_w) }
-                    .height(kStripThickness)
-                    .padding(6.0f, 8.0f)
-                    .theme_card(true)
+                    .height(kThumbImageSz + 14.0f)
+                    .padding(7.0f, 8.0f)
+                    .background(docked_bg)
                     .corner_radius(0.0f));
 
         switch (pos) {
@@ -322,7 +318,7 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
         }
     }
 
-    // AutoHide (Floating) mode: 100% native ZStack + Align + Visibility + theme_card Box
+    // AutoHide (Floating) mode: clean borderless frosted pill
     ktui::Alignment edge_align = ktui::Alignment::bottom_center();
     switch (pos) {
         case FilmstripPosition::Top:    edge_align = ktui::Alignment::top_center(); break;
@@ -336,25 +332,22 @@ ktui::WidgetPtr PhotoFilmstrip::build_viewer_widget(
         ? ktui::WidgetPtr(
             ktui::Box {
                 ktui::Box { std::move(scroll_w) }
-                    .width(kStripThickness)
+                    .width(kThumbImageSz + 14.0f)
                     .max_height(520.0f)
-                    .padding(8.0f, 6.0f)
-                    .theme_card(true)
-                    .corner_radius(12.0f)
-                    .directional_rim(true)
+                    .padding(8.0f, 7.0f)
+                    .background(float_bg)
+                    .corner_radius(10.0f)
             }.padding(10.0f))
         : ktui::WidgetPtr(
             ktui::Box {
                 ktui::Box { std::move(scroll_w) }
-                    .height(kStripThickness)
+                    .height(kThumbImageSz + 14.0f)
                     .max_width(820.0f)
-                    .padding(6.0f, 8.0f)
-                    .theme_card(true)
-                    .corner_radius(12.0f)
-                    .directional_rim(true)
+                    .padding(7.0f, 8.0f)
+                    .background(float_bg)
+                    .corner_radius(10.0f)
             }.padding(10.0f));
 
-    const auto& theme = ktui::ThemeContext::current();
     ktui::WidgetPtr edge_handle = ktui::Box {
         ktui::Box()
             .size(vertical ? 4.0f : 40.0f, vertical ? 40.0f : 4.0f)

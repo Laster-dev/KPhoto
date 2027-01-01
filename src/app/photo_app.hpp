@@ -1,0 +1,97 @@
+#pragma once
+
+#include "app/folder_navigator.hpp"
+#include "app/image_loader.hpp"
+#include "app/settings_state.hpp"
+#include "codec/codec_registry.hpp"
+#include "kernetile.hpp"
+#include "viewer/photo_canvas.hpp"
+#include "viewer/photo_chrome.hpp"
+#include "viewer/photo_filmstrip.hpp"
+
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace kphoto {
+
+class PhotoApp {
+public:
+    PhotoApp() = default;
+    ~PhotoApp();
+
+    PhotoApp(const PhotoApp&) = delete;
+    PhotoApp& operator=(const PhotoApp&) = delete;
+
+    [[nodiscard]] int run(int argc, char** argv);
+
+private:
+    void sync_chrome();
+    void update_zoom_readout(float zoom_pct);
+    void update_filmstrip_visibility();
+    void open_image_file(const std::string& path, bool rescan_folder);
+    void trigger_open_dialog();
+    void trigger_save_as_dialog();
+    void step_tiff_page(int delta);
+    void delete_current_file();
+    void close_info_dialog();
+    void toggle_info_dialog(bool open);
+    void set_fullscreen(bool on);
+    void set_settings_page(bool open);
+
+    void on_image_decoded(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> decoded);
+    void on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned);
+
+    void set_anim_active(bool active);
+    void set_slideshow_active(bool active);
+    void reset_slideshow_timer();
+    [[nodiscard]] int slideshow_interval_ms() const noexcept;
+
+    ChromeActions build_chrome_actions();
+    void register_shortcuts();
+    void build_window_content();
+    void start_background_tickers();
+    void stop_background_workers();
+
+    ktui::Application m_app;
+    std::shared_ptr<ktui::Window> m_win;
+
+    SettingsState m_settings;
+    CodecRegistry m_codecs;
+    FolderNavigator m_navigator;
+    ChromeSnapshot m_snap{};
+
+    ktui::State<bool> m_show_top_bar{true};
+    ktui::State<bool> m_show_filmstrip_bar{false};
+    ktui::State<bool> m_show_bottom_bar{true};
+    ktui::State<bool> m_show_viewer{true};
+    ktui::State<bool> m_in_settings_state{false};
+    uint64_t m_info_dialog_overlay_id{0};
+
+    std::shared_ptr<RenderPhotoCanvas> m_canvas;
+    std::shared_ptr<RenderPhotoFilmstrip> m_filmstrip;
+    std::shared_ptr<RenderPhotoTopBar> m_top_bar;
+    std::shared_ptr<RenderPhotoBottomBar> m_bottom_bar;
+    std::unique_ptr<AsyncImageLoader> m_loader;
+    std::string m_current_path;
+
+    // Animation ticker state (0% CPU for static images)
+    std::mutex m_anim_mtx;
+    std::condition_variable m_anim_cv;
+    bool m_anim_stop{false};
+    bool m_anim_active{false};
+    std::thread m_anim_thread;
+
+    // Slideshow timer state (0% CPU when inactive)
+    std::mutex m_slideshow_mtx;
+    std::condition_variable m_slideshow_cv;
+    bool m_slideshow_stop{false};
+    bool m_slideshow_active{false};
+    uint64_t m_slideshow_reset_seq{0};
+    std::thread m_slideshow_thread;
+};
+
+} // namespace kphoto

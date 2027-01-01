@@ -1,0 +1,807 @@
+#include "app/photo_app.hpp"
+
+#include "app/platform_utils.hpp"
+#include "app/settings_page.hpp"
+#include "codec/image_encoder.hpp"
+#include "viewer/info_dialog.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+namespace kphoto {
+
+namespace {
+
+std::string extract_file_name(const std::string& p) {
+    const size_t pos = p.find_last_of("\\/");
+    return (pos == std::string::npos) ? p : p.substr(pos + 1);
+}
+
+} // namespace
+
+PhotoApp::~PhotoApp() {
+    stop_background_workers();
+}
+
+void PhotoApp::sync_chrome() {
+    if (m_top_bar) m_top_bar->update(m_snap);
+    if (m_bottom_bar) m_bottom_bar->update(m_snap);
+    if (m_win) m_win->request_redraw();
+}
+
+void PhotoApp::update_zoom_readout(float zoom_pct) {
+    char zbuf[24];
+    std::snprintf(zbuf, sizeof(zbuf), "%.0f%%", std::round(zoom_pct));
+    m_snap.zoom_text = zbuf;
+    sync_chrome();
+}
+
+void PhotoApp::update_filmstrip_visibility() {
+    const bool enabled = m_settings.show_filmstrip.get();
+    m_snap.filmstrip_open = enabled;
+    const bool visible = enabled && !m_snap.in_settings && !m_snap.is_fullscreen && m_navigator.count() > 1;
+    m_show_filmstrip_bar.set(visible);
+}
+
+void PhotoApp::set_anim_active(bool active) {
+    {
+        std::lock_guard<std::mutex> lk(m_anim_mtx);
+        if (m_anim_active == active) return;
+        m_anim_active = active;
+    }
+    m_anim_cv.notify_one();
+}
+
+int PhotoApp::slideshow_interval_ms() const noexcept {
+    static constexpr int kIntervalsMs[4] = {2000, 3000, 5000, 10000};
+    const int idx = std::clamp(m_settings.slideshow_interval_idx.get(), 0, 3);
+    return kIntervalsMs[idx];
+}
+
+void PhotoApp::set_slideshow_active(bool active) {
+    if (active && m_navigator.count() <= 1) active = false;
+    {
+        std::lock_guard<std::mutex> lk(m_slideshow_mtx);
+        m_slideshow_active = active;
+        ++m_slideshow_reset_seq;
+    }
+    m_slideshow_cv.notify_all();
+    if (m_snap.slideshow_active != active) {
+        m_snap.slideshow_active = active;
+        sync_chrome();
+    }
+}
+
+void PhotoApp::reset_slideshow_timer() {
+    std::lock_guard<std::mutex> lk(m_slideshow_mtx);
+    if (!m_slideshow_active) return;
+    ++m_slideshow_reset_seq;
+    m_slideshow_cv.notify_all();
+}
+
+void PhotoApp::open_image_file(const std::string& path, bool rescan_folder) {
+    if (path.empty() || !m_loader) return;
+    if (rescan_folder) {
+        set_slideshow_active(false);
+    } else {
+        reset_slideshow_timer();
+    }
+    const std::string fname = extract_file_name(path);
+    m_snap.file_name = fname.empty() ? "KPhoto" : fname;
+    if (!m_canvas->image()) {
+        m_canvas->set_loading(true, m_snap.file_name);
+    }
+    sync_chrome();
+    m_loader->request_load(
+        path,
+        rescan_folder,
+        m_settings.loop_navigation.get(),
+        rescan_folder ? std::string{} : m_navigator.peek(1),
+        rescan_folder ? std::string{} : m_navigator.peek(-1));
+}
+
+void PhotoApp::on_image_decoded(uint64_t gen,
+                                const std::string& loaded_path,
+                                std::shared_ptr<DecodedImage> decoded) {
+    if (!m_loader || gen != m_loader->current_generation()) return;
+    m_current_path = loaded_path;
+    m_canvas->set_image(decoded);
+
+    const bool ok = decoded->ok();
+    m_snap.has_image = ok;
+    m_snap.can_navigate = (m_navigator.count() > 1);
+    m_snap.can_rotate = (ok && !decoded->is_svg);
+    m_snap.file_name = decoded->file_name.empty() ? "KPhoto" : decoded->file_name;
+    if (ok) {
+        char dbuf[48];
+        std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
+        m_snap.dimensions_text = dbuf;
+        m_snap.is_multipage = decoded->is_multipage();
+        if (m_snap.is_multipage) {
+            m_snap.page_text = "第 " + std::to_string(decoded->current_page + 1) + " / " +
+                               std::to_string(decoded->page_count()) + " 页";
+        } else {
+            m_snap.page_text.clear();
+        }
+        add_recent_file(m_settings, loaded_path);
+        m_snap.recent_files = m_settings.recent_files;
+        if (!decoded->is_svg && decoded->buffer && decoded->buffer->valid() && m_filmstrip) {
+            m_filmstrip->seed_thumbnail(loaded_path, *decoded->buffer);
+        }
+    } else {
+        m_snap.dimensions_text.clear();
+        m_snap.is_multipage = false;
+        m_snap.page_text.clear();
+    }
+    if (m_navigator.count() > 1) {
+        m_snap.index_text = std::to_string(m_navigator.current_index() + 1) + " / " +
+                            std::to_string(m_navigator.count());
+        if (m_filmstrip) m_filmstrip->set_current_index(m_navigator.current_index());
+    } else {
+        m_snap.index_text.clear();
+    }
+    update_filmstrip_visibility();
+    set_anim_active(ok && decoded->is_animated());
+    update_zoom_readout(m_canvas->current_zoom_percent());
+}
+
+void PhotoApp::on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
+    if (!m_loader || gen != m_loader->current_generation() || !scanned) return;
+    m_navigator = std::move(*scanned);
+    m_navigator.set_loop_navigation(m_settings.loop_navigation.get());
+    m_snap.can_navigate = (m_navigator.count() > 1);
+    if (m_navigator.count() > 1) {
+        m_snap.index_text = std::to_string(m_navigator.current_index() + 1) + " / " +
+                            std::to_string(m_navigator.count());
+    } else {
+        m_snap.index_text.clear();
+    }
+    if (m_filmstrip) m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
+    update_filmstrip_visibility();
+    sync_chrome();
+}
+
+void PhotoApp::trigger_open_dialog() {
+    ktui::FileDialogOptions opt{};
+    opt.kind = ktui::FileDialogKind::OpenFile;
+    opt.title = "打开图像 - KPhoto";
+    opt.filters = CodecRegistry::file_dialog_filters();
+    ktui::FileDialog::open_file(opt, [this](const ktui::FileDialogResult& res) {
+        if (res.accepted && !res.paths.empty()) {
+            open_image_file(res.first_path(), true);
+        }
+    });
+}
+
+void PhotoApp::trigger_save_as_dialog() {
+    const auto img = m_canvas->image();
+    if (!img || !img->ok() || img->is_svg || !img->buffer || !img->buffer->valid()) return;
+
+    ktui::FileDialogOptions opt{};
+    opt.kind = ktui::FileDialogKind::SaveFile;
+    opt.title = "另存为 - KPhoto";
+    opt.filters = {
+        {"PNG 图像", "*.png"},
+        {"BMP 位图", "*.bmp"},
+    };
+    if (!m_current_path.empty()) {
+        const size_t sep = m_current_path.find_last_of("\\/");
+        if (sep != std::string::npos) {
+            opt.default_dir = m_current_path.substr(0, sep);
+        }
+        std::string stem = (sep == std::string::npos) ? m_current_path : m_current_path.substr(sep + 1);
+        const size_t dot = stem.find_last_of('.');
+        if (dot != std::string::npos && dot > 0) {
+            stem = stem.substr(0, dot);
+        }
+        opt.default_name = stem + ".png";
+    } else {
+        opt.default_name = "image.png";
+    }
+
+    ktui::FileDialog::save_file(opt, [img](const ktui::FileDialogResult& res) {
+        if (!res.accepted || res.paths.empty()) return;
+        std::string err;
+        (void)save_image_to_file(*img->buffer, res.first_path(), &err);
+    });
+}
+
+void PhotoApp::step_tiff_page(int delta) {
+    if (!m_canvas->step_page(delta)) return;
+    if (m_canvas->image() && m_canvas->image()->ok()) {
+        char dbuf[48];
+        std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                      m_canvas->image()->original_width, m_canvas->image()->original_height);
+        m_snap.dimensions_text = dbuf;
+        m_snap.page_text = "第 " + std::to_string(m_canvas->image()->current_page + 1) + " / " +
+                           std::to_string(m_canvas->image()->page_count()) + " 页";
+        sync_chrome();
+    }
+}
+
+void PhotoApp::delete_current_file() {
+    if (m_current_path.empty()) return;
+    if (!move_file_to_recycle_bin(m_current_path)) return;
+    if (m_loader) m_loader->clear_preload_cache();
+    const std::string next = m_navigator.remove_current();
+    if (m_filmstrip) m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
+    update_filmstrip_visibility();
+    if (!next.empty()) {
+        if (m_navigator.count() <= 1) set_slideshow_active(false);
+        open_image_file(next, false);
+    } else {
+        set_slideshow_active(false);
+        m_current_path.clear();
+        m_canvas->set_image(nullptr);
+        set_anim_active(false);
+        m_snap.has_image = false;
+        m_snap.can_navigate = false;
+        m_snap.can_rotate = false;
+        m_snap.is_multipage = false;
+        m_snap.file_name = "KPhoto";
+        m_snap.dimensions_text.clear();
+        m_snap.index_text.clear();
+        m_snap.page_text.clear();
+        m_snap.zoom_text = "100%";
+        sync_chrome();
+    }
+}
+
+void PhotoApp::close_info_dialog() {
+    if (m_info_dialog_overlay_id != 0 && m_win) {
+        m_win->hide_overlay(m_info_dialog_overlay_id);
+        m_info_dialog_overlay_id = 0;
+    }
+    if (m_snap.info_open) {
+        m_snap.info_open = false;
+        sync_chrome();
+    }
+}
+
+void PhotoApp::toggle_info_dialog(bool on) {
+    if (!on || m_info_dialog_overlay_id != 0) {
+        close_info_dialog();
+        return;
+    }
+    m_snap.info_open = true;
+    sync_chrome();
+
+    auto img_ptr = m_canvas->image();
+    const std::string info_copy_text = format_image_info_text(img_ptr.get(), m_current_path);
+
+    auto dlg = ktui::ContentDialog("图片信息")
+        .child(build_info_dialog_content(img_ptr.get(), m_current_path))
+        .close_button("关闭")
+        .width(440.0f)
+        .dismiss_on_outside_click(true)
+        .on_result([this, info_copy_text](ktui::ContentDialogResult res) {
+            if (res == ktui::ContentDialogResult::Primary && !info_copy_text.empty()) {
+                ktui::Clipboard::set_text(info_copy_text);
+            }
+            m_info_dialog_overlay_id = 0;
+            m_snap.info_open = false;
+            sync_chrome();
+        });
+    if (!info_copy_text.empty()) {
+        dlg.primary_button("复制信息");
+    }
+    m_info_dialog_overlay_id = dlg.show(m_win.get());
+    if (m_info_dialog_overlay_id == 0) {
+        m_snap.info_open = false;
+        sync_chrome();
+    }
+}
+
+void PhotoApp::set_fullscreen(bool on) {
+    if (!m_win) return;
+    m_win->set_fullscreen(on);
+    const bool fs = m_win->is_fullscreen();
+    m_snap.is_fullscreen = fs;
+    m_win->set_show_titlebar(!fs);
+    m_show_top_bar.set(!fs);
+    m_show_bottom_bar.set(!fs);
+    update_filmstrip_visibility();
+    if (fs) close_info_dialog();
+    m_canvas->set_fullscreen_mode(fs);
+    sync_chrome();
+}
+
+void PhotoApp::set_settings_page(bool open) {
+    if (m_snap.in_settings == open) return;
+    if (open) {
+        set_slideshow_active(false);
+        close_info_dialog();
+    }
+    if (open && m_win && m_win->is_fullscreen()) {
+        m_win->set_fullscreen(false);
+        m_win->set_show_titlebar(true);
+        m_canvas->set_fullscreen_mode(false);
+        m_snap.is_fullscreen = false;
+    }
+    m_snap.in_settings = open;
+    m_in_settings_state.set(open);
+    m_show_viewer.set(!open);
+    m_show_top_bar.set(true);
+    m_show_bottom_bar.set(!open);
+    update_filmstrip_visibility();
+    sync_chrome();
+}
+
+ChromeActions PhotoApp::build_chrome_actions() {
+    ChromeActions a;
+    a.on_open = [this]() { trigger_open_dialog(); };
+    a.on_open_recent = [this](const std::string& path) { open_image_file(path, true); };
+    a.on_clear_recent = [this]() {
+        clear_recent_files(m_settings);
+        m_snap.recent_files.clear();
+        sync_chrome();
+    };
+    a.on_toggle_filmstrip = [this](bool on) {
+        m_settings.show_filmstrip.set(on);
+        save_settings_config(m_settings);
+        update_filmstrip_visibility();
+        sync_chrome();
+    };
+    a.on_prev = [this]() {
+        if (m_navigator.has_prev()) open_image_file(m_navigator.step(-1), false);
+    };
+    a.on_next = [this]() {
+        if (m_navigator.has_next()) open_image_file(m_navigator.step(1), false);
+    };
+    a.on_prev_page = [this]() { step_tiff_page(-1); };
+    a.on_next_page = [this]() { step_tiff_page(1); };
+    a.on_zoom_out = [this]() { m_canvas->zoom_out(); };
+    a.on_zoom_in = [this]() { m_canvas->zoom_in(); };
+    a.on_zoom_fit = [this]() { m_canvas->zoom_fit(); };
+    a.on_zoom_set_percent = [this](float pct) { m_canvas->zoom_set_percent(pct); };
+    a.on_rotate_left = [this]() {
+        m_canvas->rotate_90(false);
+        if (m_canvas->image() && m_canvas->image()->ok()) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                          m_canvas->image()->original_width, m_canvas->image()->original_height);
+            m_snap.dimensions_text = dbuf;
+            sync_chrome();
+        }
+    };
+    a.on_rotate_right = [this]() {
+        m_canvas->rotate_90(true);
+        if (m_canvas->image() && m_canvas->image()->ok()) {
+            char dbuf[48];
+            std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                          m_canvas->image()->original_width, m_canvas->image()->original_height);
+            m_snap.dimensions_text = dbuf;
+            sync_chrome();
+        }
+    };
+    a.on_flip_horizontal = [this]() {
+        m_canvas->flip(true);
+        if (m_win) m_win->request_redraw();
+    };
+    a.on_flip_vertical = [this]() {
+        m_canvas->flip(false);
+        if (m_win) m_win->request_redraw();
+    };
+    a.on_toggle_slideshow = [this]() { set_slideshow_active(!m_snap.slideshow_active); };
+    a.on_save_as = [this]() { trigger_save_as_dialog(); };
+    a.on_copy_image = [this]() { (void)copy_image_to_clipboard(m_canvas->image().get()); };
+    a.on_delete_file = [this]() { delete_current_file(); };
+    a.on_toggle_info = [this](bool on) { toggle_info_dialog(on); };
+    a.on_toggle_fullscreen = [this](bool on) { set_fullscreen(on); };
+    a.on_copy_path = [this]() {
+        if (!m_current_path.empty()) ktui::Clipboard::set_text(m_current_path);
+    };
+    a.on_reveal_in_explorer = [this]() { reveal_file_in_os(m_current_path); };
+    a.on_open_settings = [this]() { set_settings_page(true); };
+    a.on_close_settings = [this]() { set_settings_page(false); };
+    return a;
+}
+
+void PhotoApp::register_shortcuts() {
+    auto& fm = m_win->focus_manager();
+    fm.register_shortcut({ktui::LogicalKey::arrow_left}, [this]() {
+        if (m_navigator.has_prev()) { open_image_file(m_navigator.step(-1), false); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::arrow_right}, [this]() {
+        if (m_navigator.has_next()) { open_image_file(m_navigator.step(1), false); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::home}, [this]() {
+        if (!m_snap.in_settings && m_navigator.count() > 1 && m_navigator.current_index() != 0) {
+            open_image_file(m_navigator.jump_first(), false);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::end}, [this]() {
+        if (!m_snap.in_settings && m_navigator.count() > 1 &&
+            m_navigator.current_index() != static_cast<int>(m_navigator.count()) - 1) {
+            open_image_file(m_navigator.jump_last(), false);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::f5}, [this]() {
+        if (!m_snap.in_settings && m_navigator.count() > 1) {
+            set_slideshow_active(!m_snap.slideshow_active);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::space}, [this]() {
+        if (!m_snap.in_settings && (m_snap.slideshow_active || m_navigator.count() > 1)) {
+            set_slideshow_active(!m_snap.slideshow_active);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('s'), true}, [this]() {
+        if (!m_snap.in_settings && m_snap.can_rotate) { trigger_save_as_dialog(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::page_up}, [this]() {
+        if (m_snap.is_multipage) { step_tiff_page(-1); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::page_down}, [this]() {
+        if (m_snap.is_multipage) { step_tiff_page(1); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('o'), true}, [this]() {
+        trigger_open_dialog();
+        return true;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('l'), true}, [this]() {
+        if (m_snap.can_rotate) {
+            m_canvas->rotate_90(false);
+            if (m_canvas->image() && m_canvas->image()->ok()) {
+                char dbuf[48];
+                std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                              m_canvas->image()->original_width, m_canvas->image()->original_height);
+                m_snap.dimensions_text = dbuf;
+                sync_chrome();
+            }
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('r'), true}, [this]() {
+        if (m_snap.can_rotate) {
+            m_canvas->rotate_90(true);
+            if (m_canvas->image() && m_canvas->image()->ok()) {
+                char dbuf[48];
+                std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                              m_canvas->image()->original_width, m_canvas->image()->original_height);
+                m_snap.dimensions_text = dbuf;
+                sync_chrome();
+            }
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('h')}, [this]() {
+        if (!m_snap.in_settings && m_snap.can_rotate) {
+            m_canvas->flip(true);
+            m_win->request_redraw();
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('v')}, [this]() {
+        if (!m_snap.in_settings && m_snap.can_rotate) {
+            m_canvas->flip(false);
+            m_win->request_redraw();
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('c'), true}, [this]() {
+        if (!m_snap.in_settings && m_snap.can_rotate) {
+            (void)copy_image_to_clipboard(m_canvas->image().get());
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::del}, [this]() {
+        if (!m_snap.in_settings && m_snap.has_image) { delete_current_file(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('0')}, [this]() {
+        if (m_snap.has_image) { m_canvas->zoom_fit(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('1')}, [this]() {
+        if (m_snap.has_image) { m_canvas->zoom_set_percent(100.0f); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('=')}, [this]() {
+        if (m_snap.has_image) { m_canvas->zoom_in(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('-')}, [this]() {
+        if (m_snap.has_image) { m_canvas->zoom_out(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('c'), true, true}, [this]() {
+        if (m_snap.has_image && !m_current_path.empty()) {
+            ktui::Clipboard::set_text(m_current_path);
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('e'), true, true}, [this]() {
+        if (m_snap.has_image) { reveal_file_in_os(m_current_path); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey(','), true}, [this]() {
+        set_settings_page(!m_snap.in_settings);
+        return true;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('i')}, [this]() {
+        if (!m_snap.in_settings) { toggle_info_dialog(!m_snap.info_open); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('t')}, [this]() {
+        if (!m_snap.in_settings && m_navigator.count() > 1) {
+            m_settings.show_filmstrip.set(!m_settings.show_filmstrip.get());
+            save_settings_config(m_settings);
+            update_filmstrip_visibility();
+            sync_chrome();
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::f11}, [this]() {
+        if (!m_snap.in_settings) { set_fullscreen(!m_win->is_fullscreen()); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::escape}, [this]() {
+        if (m_snap.slideshow_active) { set_slideshow_active(false); return true; }
+        if (m_info_dialog_overlay_id != 0) { close_info_dialog(); return true; }
+        if (m_snap.in_settings) { set_settings_page(false); return true; }
+        if (m_win->is_fullscreen()) { set_fullscreen(false); return true; }
+        return false;
+    });
+}
+
+void PhotoApp::build_window_content() {
+    ktui::WidgetPtr top_bar_w = ktui::Visibility {
+        std::make_shared<SharedNodeWidget<RenderPhotoTopBar>>(m_top_bar)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_top_bar);
+
+    ktui::WidgetPtr canvas_w = std::make_shared<PhotoCanvasWidget>(m_canvas);
+    ktui::WidgetPtr filmstrip_w = ktui::Visibility {
+        std::make_shared<SharedNodeWidget<RenderPhotoFilmstrip>>(m_filmstrip)
+    }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_show_filmstrip_bar);
+
+    ktui::WidgetPtr bottom_bar_w = ktui::Visibility {
+        std::make_shared<SharedNodeWidget<RenderPhotoBottomBar>>(m_bottom_bar)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_bottom_bar);
+
+    ktui::WidgetPtr viewer_page = ktui::Visibility {
+        std::move(canvas_w)
+    }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_viewer);
+
+    ktui::WidgetPtr settings_page = ktui::Visibility {
+        build_settings_page(m_settings)
+    }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_in_settings_state);
+
+    m_win->set_content(
+        ktui::VStack {
+            std::move(top_bar_w),
+            ktui::Expanded {
+                ktui::ZStack {
+                    std::move(viewer_page),
+                    std::move(settings_page)
+                }
+                .fit(ktui::StackFit::Expand)
+            },
+            std::move(filmstrip_w),
+            std::move(bottom_bar_w)
+        }
+        .align_items(ktui::AlignItems::Stretch)
+        .spacing(0.0f)
+    );
+}
+
+void PhotoApp::start_background_tickers() {
+    m_anim_thread = std::thread([this]() {
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_anim_mtx);
+                m_anim_cv.wait(lk, [this]() { return m_anim_stop || m_anim_active; });
+                if (m_anim_stop) break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            {
+                std::lock_guard<std::mutex> lk(m_anim_mtx);
+                if (m_anim_stop || !m_anim_active) continue;
+            }
+            ktui::Application::post_task_if_alive([this]() {
+                if (m_canvas && m_canvas->tick_animation() && m_win) {
+                    m_win->request_redraw();
+                }
+            });
+        }
+    });
+
+    m_slideshow_thread = std::thread([this]() {
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_slideshow_mtx);
+                m_slideshow_cv.wait(lk, [this]() { return m_slideshow_stop || m_slideshow_active; });
+                if (m_slideshow_stop) break;
+                const uint64_t seq = m_slideshow_reset_seq;
+                const int wait_ms = slideshow_interval_ms();
+                const bool interrupted = m_slideshow_cv.wait_for(
+                    lk,
+                    std::chrono::milliseconds(wait_ms),
+                    [this, seq]() {
+                        return m_slideshow_stop || !m_slideshow_active || m_slideshow_reset_seq != seq;
+                    });
+                if (m_slideshow_stop) break;
+                if (interrupted || !m_slideshow_active) continue;
+            }
+            ktui::Application::post_task_if_alive([this]() {
+                if (!m_snap.slideshow_active || m_snap.in_settings) return;
+                if (m_navigator.has_next()) {
+                    open_image_file(m_navigator.step(1), false);
+                } else {
+                    set_slideshow_active(false);
+                }
+            });
+        }
+    });
+}
+
+void PhotoApp::stop_background_workers() {
+    if (m_filmstrip) m_filmstrip->shutdown();
+
+    {
+        std::lock_guard<std::mutex> lk(m_slideshow_mtx);
+        m_slideshow_stop = true;
+    }
+    m_slideshow_cv.notify_all();
+    if (m_slideshow_thread.joinable()) m_slideshow_thread.join();
+
+    {
+        std::lock_guard<std::mutex> lk(m_anim_mtx);
+        m_anim_stop = true;
+    }
+    m_anim_cv.notify_all();
+    if (m_anim_thread.joinable()) m_anim_thread.join();
+
+    if (m_loader) m_loader->shutdown();
+}
+
+int PhotoApp::run(int argc, char** argv) {
+    m_app.set_theme(ktui::Theme::dark());
+
+    m_settings.app = &m_app;
+    load_settings_config(m_settings);
+
+    ktui::WindowDesc desc;
+    desc.title = "KPhoto";
+    desc.size = {m_settings.window_width, m_settings.window_height};
+    desc.min_size = {600.0f, 400.0f};
+    desc.decorated = false;
+    desc.custom_titlebar = true;
+
+    m_win = m_app.create_window(desc);
+    if (!m_win) return 1;
+
+    m_win->set_backdrop(ktui::WindowBackdrop::Mica);
+    m_win->titlebar().set_height(44.0f);
+    m_win->set_extends_content_into_titlebar(true);
+    m_settings.window = m_win.get();
+
+    m_canvas = std::make_shared<RenderPhotoCanvas>();
+    m_filmstrip = std::make_shared<RenderPhotoFilmstrip>(&m_codecs);
+    m_snap.recent_files = m_settings.recent_files;
+    m_snap.filmstrip_open = m_settings.show_filmstrip.get();
+
+    AsyncImageLoader::Callbacks loader_cb;
+    loader_cb.on_decoded = [this](uint64_t gen, const std::string& p, std::shared_ptr<DecodedImage> img) {
+        on_image_decoded(gen, p, std::move(img));
+    };
+    loader_cb.on_folder_scanned = [this](uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
+        on_folder_scanned(gen, std::move(scanned));
+    };
+    m_loader = std::make_unique<AsyncImageLoader>(&m_codecs, std::move(loader_cb));
+
+    m_canvas->set_on_zoom_changed([this](float z) { update_zoom_readout(z); });
+    m_canvas->set_on_open_requested([this]() { trigger_open_dialog(); });
+    m_canvas->set_on_edge_hover([this](bool near_bottom) {
+        if (m_win && m_win->is_fullscreen()) {
+            m_show_bottom_bar.set(near_bottom);
+            m_win->request_redraw();
+        }
+    });
+    m_canvas->set_on_navigate_step([this](int delta) {
+        if (delta < 0 && m_navigator.has_prev()) {
+            open_image_file(m_navigator.step(-1), false);
+        } else if (delta > 0 && m_navigator.has_next()) {
+            open_image_file(m_navigator.step(1), false);
+        }
+    });
+
+    m_filmstrip->set_on_select_index([this](int idx) {
+        if (idx >= 0 && idx < static_cast<int>(m_navigator.count()) && idx != m_navigator.current_index()) {
+            open_image_file(m_navigator.jump_to(idx), false);
+        }
+    });
+
+    m_settings.on_chrome_sync = [this]() {
+        m_snap.is_dark = m_settings.is_dark.get();
+        m_snap.always_on_top = m_settings.always_on_top.get();
+        sync_chrome();
+    };
+    m_settings.on_viewer_settings_changed = [this]() {
+        m_canvas->set_transparent_bg_style(static_cast<TransparentBgStyle>(m_settings.transparent_bg_idx.get()));
+        m_canvas->set_wheel_behavior(static_cast<WheelBehavior>(m_settings.wheel_behavior_idx.get()));
+        m_canvas->set_upscale_small_images(m_settings.upscale_small_images.get());
+        m_navigator.set_loop_navigation(m_settings.loop_navigation.get());
+        update_filmstrip_visibility();
+        reset_slideshow_timer();
+        sync_chrome();
+    };
+
+    const ChromeActions actions = build_chrome_actions();
+    m_top_bar = std::make_shared<RenderPhotoTopBar>(actions);
+    m_bottom_bar = std::make_shared<RenderPhotoBottomBar>(actions);
+    apply_all_settings(m_settings);
+    m_top_bar->update(m_snap);
+    m_bottom_bar->update(m_snap);
+
+    m_win->on_resize([this](ktui::Vec2 sz) {
+        const bool fs = m_win->is_fullscreen();
+        if (!fs && sz.x >= 600.0f && sz.y >= 400.0f) {
+            m_settings.window_width = sz.x;
+            m_settings.window_height = sz.y;
+        }
+        if (m_snap.is_fullscreen != fs) {
+            m_snap.is_fullscreen = fs;
+            m_win->set_show_titlebar(!fs);
+            m_show_top_bar.set(!fs);
+            m_show_bottom_bar.set(!fs);
+            update_filmstrip_visibility();
+            m_canvas->set_fullscreen_mode(fs);
+            sync_chrome();
+        }
+    });
+
+    m_win->set_custom_hit_test([w = m_win.get(), top = m_top_bar](ktui::PointF p) -> ktui::TitlebarHitTest {
+        if (w->is_fullscreen()) return ktui::TitlebarHitTest::Client;
+        if (p.y >= 0.0f && p.y < 44.0f) {
+            if (top && top->is_interactive_at(p)) {
+                return ktui::TitlebarHitTest::Client;
+            }
+            return ktui::TitlebarHitTest::Caption;
+        }
+        return ktui::TitlebarHitTest::Client;
+    });
+
+    m_win->on_files_dropped([this](const std::vector<std::string>& files, ktui::PointF) {
+        if (!files.empty()) open_image_file(files.front(), true);
+    });
+
+    register_shortcuts();
+    build_window_content();
+    start_background_tickers();
+
+    const std::string startup_file = get_startup_file_arg(argc, argv);
+    if (!startup_file.empty()) {
+        open_image_file(startup_file, true);
+    }
+
+    m_win->show();
+    const int rc = m_app.run();
+    save_settings_config(m_settings);
+    stop_background_workers();
+    return rc;
+}
+
+} // namespace kphoto

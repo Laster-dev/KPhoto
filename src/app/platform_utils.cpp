@@ -1,6 +1,8 @@
 #include "app/platform_utils.hpp"
+#include "codec/image_encoder.hpp"
 
 #include <cstring>
+#include <vector>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -25,59 +27,102 @@ bool copy_image_to_clipboard(const DecodedImage* img) {
     if (!img || !img->ok() || img->is_svg || !img->buffer || !img->buffer->valid()) return false;
 #if defined(_WIN32)
     const auto& buf = *img->buffer;
-    const uint8_t* src = buf.frames.empty() ? buf.pixels.data() : buf.frames.front().pixels.data();
+    const uint8_t* src = (!buf.frames.empty() && !buf.frames.front().pixels.empty())
+        ? buf.frames.front().pixels.data()
+        : (buf.pixels.empty() ? nullptr : buf.pixels.data());
     const uint32_t w = buf.width;
     const uint32_t h = buf.height;
     if (!src || w == 0 || h == 0) return false;
 
-    const size_t pixel_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
-    const size_t total_bytes = sizeof(BITMAPV5HEADER) + pixel_bytes;
-    HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, total_bytes);
-    if (!hmem) return false;
-    auto* dst = static_cast<uint8_t*>(::GlobalLock(hmem));
-    if (!dst) {
-        ::GlobalFree(hmem);
+    // 1. Standard bottom-up 24-bit BI_RGB CF_DIB (100% compatible with Paint, Office, chat apps, Win+V)
+    const size_t stride = ((static_cast<size_t>(w) * 3u + 3u) & ~static_cast<size_t>(3u));
+    const size_t pixel_bytes = stride * static_cast<size_t>(h);
+    const size_t dib_total = sizeof(BITMAPINFOHEADER) + pixel_bytes;
+    HGLOBAL hdib = ::GlobalAlloc(GMEM_MOVEABLE, dib_total);
+    if (!hdib) return false;
+    auto* dib_dst = static_cast<uint8_t*>(::GlobalLock(hdib));
+    if (!dib_dst) {
+        ::GlobalFree(hdib);
         return false;
     }
 
-    BITMAPV5HEADER hdr{};
-    hdr.bV5Size = sizeof(BITMAPV5HEADER);
-    hdr.bV5Width = static_cast<LONG>(w);
-    hdr.bV5Height = -static_cast<LONG>(h); // top-down
-    hdr.bV5Planes = 1;
-    hdr.bV5BitCount = 32;
-    hdr.bV5Compression = BI_BITFIELDS;
-    hdr.bV5SizeImage = static_cast<DWORD>(pixel_bytes);
-    hdr.bV5RedMask   = 0x00FF0000u;
-    hdr.bV5GreenMask = 0x0000FF00u;
-    hdr.bV5BlueMask  = 0x000000FFu;
-    hdr.bV5AlphaMask = 0xFF000000u;
-    hdr.bV5CSType = LCS_sRGB;
-    hdr.bV5Intent = LCS_GM_IMAGES;
-    std::memcpy(dst, &hdr, sizeof(hdr));
+    BITMAPINFOHEADER hdr{};
+    hdr.biSize = sizeof(BITMAPINFOHEADER);
+    hdr.biWidth = static_cast<LONG>(w);
+    hdr.biHeight = static_cast<LONG>(h); // positive = bottom-up (universal Windows convention)
+    hdr.biPlanes = 1;
+    hdr.biBitCount = 24;
+    hdr.biCompression = BI_RGB;
+    hdr.biSizeImage = static_cast<DWORD>(pixel_bytes);
+    hdr.biXPelsPerMeter = 2835;
+    hdr.biYPelsPerMeter = 2835;
+    std::memcpy(dib_dst, &hdr, sizeof(hdr));
 
-    uint8_t* px = dst + sizeof(hdr);
-    const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
-    for (size_t i = 0; i < count; ++i) {
-        px[i * 4 + 0] = src[i * 4 + 2]; // B
-        px[i * 4 + 1] = src[i * 4 + 1]; // G
-        px[i * 4 + 2] = src[i * 4 + 0]; // R
-        px[i * 4 + 3] = src[i * 4 + 3]; // A
+    uint8_t* dib_px = dib_dst + sizeof(hdr);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* srow = src + static_cast<size_t>(h - 1u - y) * static_cast<size_t>(w) * 4u;
+        uint8_t* drow = dib_px + static_cast<size_t>(y) * stride;
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t r = srow[x * 4 + 0];
+            const uint32_t g = srow[x * 4 + 1];
+            const uint32_t b = srow[x * 4 + 2];
+            const uint32_t a = srow[x * 4 + 3];
+            // Composite semi-transparent pixels onto white background for opaque 24-bit DIB consumers
+            const uint32_t inv_a = 255u - a;
+            drow[x * 3 + 0] = static_cast<uint8_t>((b * a + 255u * inv_a + 127u) / 255u);
+            drow[x * 3 + 1] = static_cast<uint8_t>((g * a + 255u * inv_a + 127u) / 255u);
+            drow[x * 3 + 2] = static_cast<uint8_t>((r * a + 255u * inv_a + 127u) / 255u);
+        }
+        for (size_t pad = static_cast<size_t>(w) * 3u; pad < stride; ++pad) {
+            drow[pad] = 0;
+        }
     }
-    ::GlobalUnlock(hmem);
+    ::GlobalUnlock(hdib);
 
-    if (!::OpenClipboard(nullptr)) {
-        ::GlobalFree(hmem);
+    // 2. Lossless PNG clipboard format (preserves full alpha channel for modern apps/browsers)
+    HGLOBAL hpng = nullptr;
+    const UINT cf_png = ::RegisterClipboardFormatW(L"PNG");
+    if (cf_png != 0) {
+        std::vector<uint8_t> png_bytes;
+        if (encode_png_to_memory(buf, png_bytes) && !png_bytes.empty()) {
+            hpng = ::GlobalAlloc(GMEM_MOVEABLE, png_bytes.size());
+            if (hpng) {
+                if (void* p = ::GlobalLock(hpng)) {
+                    std::memcpy(p, png_bytes.data(), png_bytes.size());
+                    ::GlobalUnlock(hpng);
+                } else {
+                    ::GlobalFree(hpng);
+                    hpng = nullptr;
+                }
+            }
+        }
+    }
+
+    HWND owner = ::GetActiveWindow();
+    if (!owner) owner = ::GetForegroundWindow();
+    if (!::OpenClipboard(owner) && (!owner || !::OpenClipboard(nullptr))) {
+        ::GlobalFree(hdib);
+        if (hpng) ::GlobalFree(hpng);
         return false;
     }
     ::EmptyClipboard();
-    if (!::SetClipboardData(CF_DIBV5, hmem)) {
-        ::CloseClipboard();
-        ::GlobalFree(hmem);
-        return false;
+
+    bool ok = false;
+    if (hpng && cf_png != 0) {
+        if (::SetClipboardData(cf_png, hpng)) {
+            hpng = nullptr; // owned by clipboard
+            ok = true;
+        }
+    }
+    if (::SetClipboardData(CF_DIB, hdib)) {
+        hdib = nullptr; // owned by clipboard
+        ok = true;
     }
     ::CloseClipboard();
-    return true;
+
+    if (hdib) ::GlobalFree(hdib);
+    if (hpng) ::GlobalFree(hpng);
+    return ok;
 #else
     return false;
 #endif

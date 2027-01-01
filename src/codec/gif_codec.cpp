@@ -48,42 +48,53 @@ struct GifSubBlockBitReader {
     size_t pos{0};
     const uint8_t* blk_ptr{nullptr};
     size_t blk_rem{0};
-    uint32_t bit_buf{0};
+    uint64_t bit_buf{0};
     int bit_cnt{0};
     bool eof{false};
 
-    inline bool refill_byte() noexcept {
-        if (blk_rem == 0) {
-            if (pos >= size) {
-                eof = true;
-                return false;
+    inline bool refill_bytes() noexcept {
+        while (bit_cnt < 24) {
+            if (blk_rem == 0) {
+                if (pos >= size) {
+                    eof = true;
+                    return bit_cnt > 0;
+                }
+                const uint8_t sz = data[pos++];
+                if (sz == 0) {
+                    eof = true;
+                    return bit_cnt > 0;
+                }
+                if (pos + sz > size) {
+                    blk_ptr = data + pos;
+                    blk_rem = size - pos;
+                    pos = size;
+                } else {
+                    blk_ptr = data + pos;
+                    blk_rem = sz;
+                    pos += sz;
+                }
             }
-            const uint8_t sz = data[pos++];
-            if (sz == 0) {
-                eof = true;
-                return false;
-            }
-            if (pos + sz > size) {
-                blk_ptr = data + pos;
-                blk_rem = size - pos;
-                pos = size;
+            if (blk_rem >= 4 && bit_cnt <= 32) {
+                uint32_t v = 0;
+                std::memcpy(&v, blk_ptr, 4);
+                bit_buf |= static_cast<uint64_t>(v) << bit_cnt;
+                bit_cnt += 32;
+                blk_ptr += 4;
+                blk_rem -= 4;
             } else {
-                blk_ptr = data + pos;
-                blk_rem = sz;
-                pos += sz;
+                bit_buf |= static_cast<uint64_t>(*blk_ptr++) << bit_cnt;
+                bit_cnt += 8;
+                --blk_rem;
             }
         }
-        bit_buf |= static_cast<uint32_t>(*blk_ptr++) << bit_cnt;
-        bit_cnt += 8;
-        --blk_rem;
         return true;
     }
 
     inline int read_code(int code_size) noexcept {
-        while (bit_cnt < code_size) {
-            if (!refill_byte()) return -1;
+        if (bit_cnt < code_size) {
+            if (!refill_bytes() || bit_cnt < code_size) return -1;
         }
-        const int code = static_cast<int>(bit_buf & ((1u << code_size) - 1u));
+        const int code = static_cast<int>(bit_buf & ((1ULL << code_size) - 1ULL));
         bit_buf >>= code_size;
         bit_cnt -= code_size;
         return code;
@@ -240,6 +251,8 @@ public:
             if (pos + 10u > bytes.size()) break;
 
             const size_t desc_off = pos;
+            const uint32_t fx = rd16le(bytes.data() + pos + 0u);
+            const uint32_t fy = rd16le(bytes.data() + pos + 2u);
             const uint32_t fw = rd16le(bytes.data() + pos + 4u);
             const uint32_t fh = rd16le(bytes.data() + pos + 6u);
             const uint8_t lct_flags = bytes[pos + 8u];
@@ -256,6 +269,13 @@ public:
             skip_sub_blocks(bytes, pos);
 
             if (fw > 0 && fh > 0 && static_cast<uint64_t>(fw) * fh <= 32ULL * 1024ULL * 1024ULL) {
+                if (m_frames.empty()) {
+                    if (gce_has_trans || fx > 0 || fy > 0 || fw < m_width || fh < m_height) {
+                        m_may_have_alpha = true;
+                    }
+                } else if (gce_disposal == 2u) {
+                    m_may_have_alpha = true;
+                }
                 m_frames.push_back(FrameMeta{desc_off, gce_delay_ms, gce_disposal, gce_has_trans, gce_trans_idx});
                 if (first_frame_only) break;
             }
@@ -283,6 +303,7 @@ public:
 
     [[nodiscard]] uint32_t width() const noexcept { return m_width; }
     [[nodiscard]] uint32_t height() const noexcept { return m_height; }
+    [[nodiscard]] bool may_have_alpha() const noexcept { return m_may_have_alpha; }
     [[nodiscard]] size_t frame_count() const noexcept override { return m_frames.size(); }
     [[nodiscard]] size_t current_frame() const noexcept override { return m_cur_frame; }
     [[nodiscard]] uint32_t current_delay_ms() const noexcept override {
@@ -443,6 +464,7 @@ private:
 
     size_t m_cur_frame{0};
     bool m_has_decoded{false};
+    bool m_may_have_alpha{false};
     uint8_t m_prev_disposal{0};
     uint32_t m_prev_x{0}, m_prev_y{0}, m_prev_w{0}, m_prev_h{0};
 };
@@ -472,6 +494,7 @@ public:
 
         out.original_width = stream->width();
         out.original_height = stream->height();
+        out.has_alpha = stream->may_have_alpha();
         out.buffer = ktui::ImageBuffer::from_rgba8(out.original_width, out.original_height, std::move(canvas));
         if (!out.buffer || !out.buffer->valid()) {
             out.error_message = "GIF 图像缓冲区创建失败";

@@ -92,6 +92,7 @@ struct DecodedImage {
     uint32_t original_width{0};
     uint32_t original_height{0};
     bool is_svg{false};
+    bool has_alpha{true};
     std::string svg_xml;          // Populated when is_svg == true (infinite vector zoom)
 
     std::shared_ptr<ktui::ImageBuffer> buffer; // Active RGBA8 static, animated, or streaming canvas

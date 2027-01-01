@@ -509,6 +509,21 @@ bool RenderPhotoCanvas::needs_animation_tick() const noexcept {
     return m_image && m_image->is_animated() && !m_anim_paused;
 }
 
+uint32_t RenderPhotoCanvas::ms_until_next_anim_frame() const noexcept {
+    if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->is_animated() || m_anim_paused) {
+        return 100u;
+    }
+    double delay = 100.0;
+    if (m_image->anim_stream) {
+        delay = static_cast<double>(std::max<uint32_t>(16u, m_image->anim_stream->current_delay_ms()));
+    } else if (!m_image->buffer->frames.empty()) {
+        const size_t idx = m_anim_frame_idx % m_image->buffer->frames.size();
+        delay = static_cast<double>(std::max<uint32_t>(16u, m_image->buffer->frames[idx].delay_ms));
+    }
+    const double rem_ms = (delay - m_anim_accum_ms) / std::max(0.25, static_cast<double>(m_anim_speed));
+    return static_cast<uint32_t>(std::clamp(std::ceil(rem_ms), 16.0, 250.0));
+}
+
 bool RenderPhotoCanvas::tick_animation() {
     if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->is_animated() || m_anim_paused) {
         return false;
@@ -633,14 +648,15 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
     const float y0 = std::round((sz.y - dh) * 0.5f + m_pan.y);
     const ktui::Rect dst = ktui::Rect::from_xywh(x0, y0, dw, dh);
 
-    // Alpha backdrop behind image (clipped to visible portion of dst)
+    // Alpha backdrop behind image (skip completely for opaque images to avoid thousands of CPU rects per frame)
     const ktui::Rect vis_dst{
         std::max(dst.min_x, 0.0f),
         std::max(dst.min_y, 0.0f),
         std::min(dst.max_x, sz.x),
         std::min(dst.max_y, sz.y),
     };
-    if (vis_dst.width() > 0.0f && vis_dst.height() > 0.0f &&
+    if (m_image->has_alpha &&
+        vis_dst.width() > 0.0f && vis_dst.height() > 0.0f &&
         m_transparent_bg != TransparentBgStyle::Transparent) {
         if (m_transparent_bg == TransparentBgStyle::SolidDark) {
             ctx.draw_rect(vis_dst, ktui::Color{0.10f, 0.105f, 0.12f, 1.0f}, 0.0f, 0.0f);
@@ -654,9 +670,8 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
                 ? ktui::Color{0.12f, 0.125f, 0.14f, 1.0f}
                 : ktui::Color{0.95f, 0.96f, 0.97f, 1.0f};
             ctx.draw_rect(vis_dst, c1, 0.0f, 0.0f);
-            // Only draw individual checkerboard tiles when tile count is reasonable
-            constexpr float kTile = 12.0f;
-            if (vis_dst.width() * vis_dst.height() <= 2600.0f * 1600.0f) {
+            constexpr float kTile = 16.0f;
+            if (vis_dst.width() * vis_dst.height() <= 2000.0f * 1400.0f) {
                 ctx.push_clip(vis_dst, 0.0f);
                 const int ix0 = static_cast<int>(std::floor((vis_dst.min_x - dst.min_x) / kTile));
                 const int iy0 = static_cast<int>(std::floor((vis_dst.min_y - dst.min_y) / kTile));

@@ -815,6 +815,9 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
         return out;
     }
     out.format = detect_image_format(bytes, ext);
+    if (out.format == ImageFormat::Jpeg || out.format == ImageFormat::RawPreview) {
+        out.has_alpha = false;
+    }
     out.exif = parse_exif_from_image(bytes, out.format);
 
     const auto header = bytes.subspan(0, std::min<size_t>(bytes.size(), 64));

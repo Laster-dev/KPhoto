@@ -93,10 +93,20 @@ void PhotoApp::update_filmstrip_visibility(bool force_rebuild) {
 }
 
 void PhotoApp::set_anim_active(bool active) {
+    uint32_t wait_ms = 50u;
+    if (active) {
+        if (m_hide_timer_active) {
+            wait_ms = 32u;
+        } else if (m_canvas && m_canvas->needs_animation_tick()) {
+            wait_ms = m_canvas->ms_until_next_anim_frame();
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(m_anim_mtx);
-        if (m_anim_active == active) return;
+        if (m_anim_active == active && (!active || m_anim_wait_ms == wait_ms)) return;
         m_anim_active = active;
+        m_anim_wait_ms = wait_ms;
+        ++m_anim_wake_seq;
     }
     m_anim_cv.notify_one();
 }
@@ -1120,15 +1130,20 @@ void PhotoApp::build_window_content() {
 void PhotoApp::start_background_tickers() {
     m_anim_thread = std::thread([this]() {
         for (;;) {
+            uint64_t seq = 0;
+            uint32_t wait_ms = 50u;
             {
                 std::unique_lock<std::mutex> lk(m_anim_mtx);
                 m_anim_cv.wait(lk, [this]() { return m_anim_stop || m_anim_active; });
                 if (m_anim_stop) break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            {
-                std::lock_guard<std::mutex> lk(m_anim_mtx);
-                if (m_anim_stop || !m_anim_active) continue;
+                seq = m_anim_wake_seq;
+                wait_ms = std::clamp(m_anim_wait_ms, 16u, 250u);
+                m_anim_cv.wait_for(
+                    lk,
+                    std::chrono::milliseconds(wait_ms),
+                    [this, seq]() { return m_anim_stop || !m_anim_active || m_anim_wake_seq != seq; });
+                if (m_anim_stop) break;
+                if (!m_anim_active) continue;
             }
             ktui::Application::post_task_if_alive([this]() {
                 bool redraw = false;
@@ -1141,10 +1156,15 @@ void PhotoApp::start_background_tickers() {
                 if (redraw && m_win) {
                     m_win->request_redraw();
                 }
-                const bool still_active =
-                    (m_canvas && m_canvas->needs_animation_tick()) || m_hide_timer_active;
-                if (!still_active) {
+                const bool anim_on = (m_canvas && m_canvas->needs_animation_tick());
+                if (!anim_on && !m_hide_timer_active) {
                     set_anim_active(false);
+                } else {
+                    const uint32_t next_wait = m_hide_timer_active
+                        ? 32u
+                        : m_canvas->ms_until_next_anim_frame();
+                    std::lock_guard<std::mutex> lk(m_anim_mtx);
+                    m_anim_wait_ms = next_wait;
                 }
             });
         }
@@ -1286,7 +1306,7 @@ int PhotoApp::run(int argc, char** argv) {
     });
     m_canvas->set_on_anim_state_changed([this]() {
         update_anim_readout();
-        sync_chrome();
+        if (m_bottom_bar) m_bottom_bar->update(m_snap);
     });
     m_canvas->set_on_eyedropper_hover(
         [this](bool valid, uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {

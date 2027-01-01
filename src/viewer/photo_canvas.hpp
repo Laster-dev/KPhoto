@@ -89,6 +89,7 @@ public:
     // Called on UI thread from animation ticker; returns true only when frame index actually advanced
     [[nodiscard]] bool tick_animation();
     [[nodiscard]] bool needs_animation_tick() const noexcept;
+    [[nodiscard]] uint32_t ms_until_next_anim_frame() const noexcept;
 
 private:
     [[nodiscard]] float compute_fit_scale() const noexcept;

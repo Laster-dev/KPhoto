@@ -102,11 +102,13 @@ private:
     bool m_hide_timer_active{false};
     std::chrono::steady_clock::time_point m_hide_deadline{};
 
-    // Animation ticker state (0% CPU for static images)
+    // Animation ticker state (0% CPU for static images; exact frame-delay pacing for GIF/APNG/WebP)
     std::mutex m_anim_mtx;
     std::condition_variable m_anim_cv;
     bool m_anim_stop{false};
     bool m_anim_active{false};
+    uint32_t m_anim_wait_ms{50};
+    uint64_t m_anim_wake_seq{0};
     std::thread m_anim_thread;
 
     // Slideshow timer state (0% CPU when inactive)

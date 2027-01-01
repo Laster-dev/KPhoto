@@ -34,6 +34,7 @@ public:
     void set_on_open_requested(std::function<void()> cb) { m_on_open_requested = std::move(cb); }
     void set_on_edge_hover(std::function<void(bool near_bottom)> cb) { m_on_edge_hover = std::move(cb); }
     void set_on_navigate_step(std::function<void(int delta)> cb) { m_on_navigate_step = std::move(cb); }
+    void set_on_context_menu(std::function<void(ktui::PointF local_pos)> cb) { m_on_context_menu = std::move(cb); }
 
     void set_transparent_bg_style(TransparentBgStyle style);
     void set_wheel_behavior(WheelBehavior behavior) noexcept { m_wheel_behavior = behavior; }
@@ -87,6 +88,7 @@ private:
     std::function<void()> m_on_open_requested;
     std::function<void(bool)> m_on_edge_hover;
     std::function<void(int)> m_on_navigate_step;
+    std::function<void(ktui::PointF)> m_on_context_menu;
     TransparentBgStyle m_transparent_bg{TransparentBgStyle::Checkerboard};
     WheelBehavior m_wheel_behavior{WheelBehavior::Zoom};
     bool m_upscale_small_images{false};

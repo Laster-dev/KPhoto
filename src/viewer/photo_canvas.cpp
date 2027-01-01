@@ -432,6 +432,13 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
         return ktui::InputMessageResult::Ignored;
     }
 
+    if (ev.kind_tag == ktui::PointerEventKind::Up && ev.button == ktui::PointerButton::Secondary) {
+        if (m_on_context_menu) {
+            m_on_context_menu(ev.local_position);
+            return ktui::InputMessageResult::Handled;
+        }
+    }
+
     if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
         // Double-click toggles Fit <-> 100% (or opens file picker when empty)
         const uint64_t now_ms = ev.timestamp_ms;

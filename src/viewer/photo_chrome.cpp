@@ -279,6 +279,9 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .shortcut("Ctrl+C")
         .disabled(no_rot)
         .on_click([cb = m_actions.on_copy_image]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("粘贴图像")
+        .shortcut("Ctrl+V")
+        .on_click([cb = m_actions.on_paste_image]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("复制为路径")
         .svg(icons::kPathCopy)
         .shortcut("Ctrl+Shift+C")
@@ -289,6 +292,9 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .shortcut("Ctrl+Shift+E")
         .disabled(no_img)
         .on_click([cb = m_actions.on_reveal_in_explorer]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("设为桌面壁纸")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_set_wallpaper]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("移至回收站")
         .shortcut("Delete")
         .disabled(no_img)

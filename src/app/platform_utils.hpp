@@ -1,7 +1,9 @@
 #pragma once
 
+#include "codec/codec_registry.hpp"
 #include "codec/decoded_image.hpp"
 
+#include <memory>
 #include <string>
 
 namespace kphoto {
@@ -9,8 +11,15 @@ namespace kphoto {
 // Opens the OS file manager and selects the given UTF-8 file path.
 void reveal_file_in_os(const std::string& utf8_path);
 
-// Copies the active RGBA8 image pixels to the OS clipboard (CF_DIBV5 on Windows).
+// Copies the active RGBA8 image pixels to the OS clipboard (PNG + 24-bit CF_DIB on Windows).
 [[nodiscard]] bool copy_image_to_clipboard(const DecodedImage* img);
+
+// Pastes an image (PNG or DIB/DIBV5) from the OS clipboard as a DecodedImage (nullptr if none).
+[[nodiscard]] std::shared_ptr<DecodedImage> paste_image_from_clipboard(const CodecRegistry& codecs);
+
+// Sets the given decoded image (or file path) as the desktop wallpaper (cross-platform).
+// Non-native formats (HEIC/AVIF/WebP/TIFF/clipboard) are exported to a PNG cache file automatically.
+[[nodiscard]] bool set_desktop_wallpaper(const DecodedImage* img, const std::string& utf8_path);
 
 // Moves the given UTF-8 file path to the OS Recycle Bin / Trash.
 [[nodiscard]] bool move_file_to_recycle_bin(const std::string& utf8_path);

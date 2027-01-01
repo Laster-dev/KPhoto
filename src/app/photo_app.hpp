@@ -35,6 +35,8 @@ private:
     void open_image_file(const std::string& path, bool rescan_folder);
     void trigger_open_dialog();
     void trigger_save_as_dialog();
+    void paste_clipboard_image();
+    void open_canvas_context_menu(ktui::PointF local_pos);
     void step_tiff_page(int delta);
     void delete_current_file();
     void close_info_dialog();
@@ -76,6 +78,7 @@ private:
     std::shared_ptr<RenderPhotoTopBar> m_top_bar;
     std::shared_ptr<RenderPhotoBottomBar> m_bottom_bar;
     std::unique_ptr<AsyncImageLoader> m_loader;
+    ktui::PopupHandle m_context_popup;
     std::string m_current_path;
 
     // Animation ticker state (0% CPU for static images)

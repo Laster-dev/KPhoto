@@ -208,6 +208,123 @@ void PhotoApp::trigger_save_as_dialog() {
     });
 }
 
+void PhotoApp::paste_clipboard_image() {
+    auto decoded = paste_image_from_clipboard(m_codecs);
+    if (!decoded || !decoded->ok()) return;
+
+    set_slideshow_active(false);
+    if (m_loader) m_loader->clear_preload_cache();
+    m_navigator = FolderNavigator{};
+    m_navigator.set_loop_navigation(m_settings.loop_navigation.get());
+    m_current_path.clear();
+    m_canvas->set_image(decoded);
+
+    m_snap.has_image = true;
+    m_snap.can_navigate = false;
+    m_snap.can_rotate = !decoded->is_svg;
+    m_snap.is_multipage = false;
+    m_snap.file_name = decoded->file_name;
+    char dbuf[48];
+    std::snprintf(dbuf, sizeof(dbuf), "%u × %u", decoded->original_width, decoded->original_height);
+    m_snap.dimensions_text = dbuf;
+    m_snap.index_text.clear();
+    m_snap.page_text.clear();
+    if (m_filmstrip) m_filmstrip->set_items({}, -1);
+    update_filmstrip_visibility();
+    set_anim_active(false);
+    update_zoom_readout(m_canvas->current_zoom_percent());
+}
+
+void PhotoApp::open_canvas_context_menu(ktui::PointF local_pos) {
+    if (!m_win || !m_canvas || m_snap.in_settings) return;
+
+    const bool has_img = m_snap.has_image;
+    const bool has_file = has_img && !m_current_path.empty();
+    const bool can_rot = m_snap.can_rotate;
+
+    std::vector<ktui::MenuFlyoutItem> items;
+    items.push_back(ktui::MenuFlyoutItem("复制图像")
+        .svg(icons::kPathCopy)
+        .shortcut("Ctrl+C")
+        .disabled(!can_rot)
+        .on_click([this]() { (void)copy_image_to_clipboard(m_canvas->image().get()); }));
+    items.push_back(ktui::MenuFlyoutItem("粘贴图像")
+        .shortcut("Ctrl+V")
+        .on_click([this]() { paste_clipboard_image(); }));
+    items.push_back(ktui::MenuFlyoutItem("另存为...")
+        .shortcut("Ctrl+S")
+        .disabled(!can_rot)
+        .on_click([this]() { trigger_save_as_dialog(); }));
+    items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem("顺时针旋转")
+        .shortcut("Ctrl+R")
+        .disabled(!can_rot)
+        .on_click([this]() {
+            m_canvas->rotate_90(true);
+            if (m_canvas->image() && m_canvas->image()->ok()) {
+                char dbuf[48];
+                std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                              m_canvas->image()->original_width, m_canvas->image()->original_height);
+                m_snap.dimensions_text = dbuf;
+                sync_chrome();
+            }
+        }));
+    items.push_back(ktui::MenuFlyoutItem("逆时针旋转")
+        .shortcut("Ctrl+L")
+        .disabled(!can_rot)
+        .on_click([this]() {
+            m_canvas->rotate_90(false);
+            if (m_canvas->image() && m_canvas->image()->ok()) {
+                char dbuf[48];
+                std::snprintf(dbuf, sizeof(dbuf), "%u × %u",
+                              m_canvas->image()->original_width, m_canvas->image()->original_height);
+                m_snap.dimensions_text = dbuf;
+                sync_chrome();
+            }
+        }));
+    items.push_back(ktui::MenuFlyoutItem("水平翻转")
+        .shortcut("H")
+        .disabled(!can_rot)
+        .on_click([this]() { m_canvas->flip(true); m_win->request_redraw(); }));
+    items.push_back(ktui::MenuFlyoutItem("垂直翻转")
+        .shortcut("V")
+        .disabled(!can_rot)
+        .on_click([this]() { m_canvas->flip(false); m_win->request_redraw(); }));
+    items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem("适应窗口")
+        .shortcut("0")
+        .disabled(!has_img)
+        .on_click([this]() { m_canvas->zoom_fit(); }));
+    items.push_back(ktui::MenuFlyoutItem("实际大小 (1:1)")
+        .shortcut("1")
+        .disabled(!has_img)
+        .on_click([this]() { m_canvas->zoom_set_percent(100.0f); }));
+    items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem("图片信息")
+        .shortcut("I")
+        .disabled(!has_img)
+        .on_click([this]() { toggle_info_dialog(true); }));
+    items.push_back(ktui::MenuFlyoutItem("设为桌面壁纸")
+        .disabled(!can_rot)
+        .on_click([this]() { (void)set_desktop_wallpaper(m_canvas->image().get(), m_current_path); }));
+    items.push_back(ktui::MenuFlyoutItem("在资源管理器中显示")
+        .svg(icons::kPathExplorer)
+        .shortcut("Ctrl+Shift+E")
+        .disabled(!has_file)
+        .on_click([this]() { reveal_file_in_os(m_current_path); }));
+    items.push_back(ktui::MenuFlyoutItem("移至回收站")
+        .shortcut("Delete")
+        .disabled(!has_file)
+        .on_click([this]() { delete_current_file(); }));
+
+    ktui::Vec2 g = m_canvas->global_offset();
+    g.y += m_win->window_origin_y_for_node(m_canvas.get());
+    ktui::Vec2 anchor{g.x + local_pos.x, g.y + local_pos.y};
+    m_context_popup.close();
+    const uint64_t oid = ktui::MenuFlyout::show_at(items, anchor, nullptr);
+    m_context_popup.attach_external(m_win.get(), oid);
+}
+
 void PhotoApp::step_tiff_page(int delta) {
     if (!m_canvas->step_page(delta)) return;
     if (m_canvas->image() && m_canvas->image()->ok()) {
@@ -387,6 +504,8 @@ ChromeActions PhotoApp::build_chrome_actions() {
     a.on_toggle_slideshow = [this]() { set_slideshow_active(!m_snap.slideshow_active); };
     a.on_save_as = [this]() { trigger_save_as_dialog(); };
     a.on_copy_image = [this]() { (void)copy_image_to_clipboard(m_canvas->image().get()); };
+    a.on_paste_image = [this]() { paste_clipboard_image(); };
+    a.on_set_wallpaper = [this]() { (void)set_desktop_wallpaper(m_canvas->image().get(), m_current_path); };
     a.on_delete_file = [this]() { delete_current_file(); };
     a.on_toggle_info = [this](bool on) { toggle_info_dialog(on); };
     a.on_toggle_fullscreen = [this](bool on) { set_fullscreen(on); };
@@ -501,6 +620,13 @@ void PhotoApp::register_shortcuts() {
     fm.register_shortcut({ktui::LogicalKeyboardKey('c'), true}, [this]() {
         if (!m_snap.in_settings && m_snap.can_rotate) {
             (void)copy_image_to_clipboard(m_canvas->image().get());
+            return true;
+        }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('v'), true}, [this]() {
+        if (!m_snap.in_settings) {
+            paste_clipboard_image();
             return true;
         }
         return false;
@@ -726,6 +852,9 @@ int PhotoApp::run(int argc, char** argv) {
         } else if (delta > 0 && m_navigator.has_next()) {
             open_image_file(m_navigator.step(1), false);
         }
+    });
+    m_canvas->set_on_context_menu([this](ktui::PointF local_pos) {
+        open_canvas_context_menu(local_pos);
     });
 
     m_filmstrip->set_on_select_index([this](int idx) {

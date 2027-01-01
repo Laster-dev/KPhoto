@@ -1,6 +1,9 @@
 #include "app/platform_utils.hpp"
+#include "app/settings_state.hpp"
 #include "codec/image_encoder.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -123,6 +126,186 @@ bool copy_image_to_clipboard(const DecodedImage* img) {
     if (hdib) ::GlobalFree(hdib);
     if (hpng) ::GlobalFree(hpng);
     return ok;
+#else
+    return false;
+#endif
+}
+
+std::shared_ptr<DecodedImage> paste_image_from_clipboard(const CodecRegistry& codecs) {
+#if defined(_WIN32)
+    HWND owner = ::GetActiveWindow();
+    if (!owner) owner = ::GetForegroundWindow();
+    if (!::OpenClipboard(owner) && (!owner || !::OpenClipboard(nullptr))) {
+        return nullptr;
+    }
+
+    std::shared_ptr<DecodedImage> result;
+
+    // 1. Prefer lossless PNG format if present (preserves full alpha channel)
+    const UINT cf_png = ::RegisterClipboardFormatW(L"PNG");
+    if (cf_png != 0 && ::IsClipboardFormatAvailable(cf_png)) {
+        if (HANDLE h = ::GetClipboardData(cf_png)) {
+            const size_t sz = ::GlobalSize(h);
+            if (const auto* bytes = static_cast<const uint8_t*>(::GlobalLock(h))) {
+                if (sz > 8) {
+                    auto dec = std::make_shared<DecodedImage>(
+                        codecs.decode_memory(std::span<const uint8_t>(bytes, sz), "剪贴板图像.png"));
+                    if (dec && dec->ok()) {
+                        dec->file_name = "剪贴板图像";
+                        dec->codec_name = "Clipboard PNG";
+                        result = std::move(dec);
+                    }
+                }
+                ::GlobalUnlock(h);
+            }
+        }
+    }
+
+    // 2. Fallback to standard CF_DIB (24-bit / 32-bit BI_RGB or BI_BITFIELDS)
+    if (!result && ::IsClipboardFormatAvailable(CF_DIB)) {
+        if (HANDLE h = ::GetClipboardData(CF_DIB)) {
+            const size_t sz = ::GlobalSize(h);
+            if (const auto* data = static_cast<const uint8_t*>(::GlobalLock(h))) {
+                if (sz >= sizeof(BITMAPINFOHEADER)) {
+                    BITMAPINFOHEADER hdr{};
+                    std::memcpy(&hdr, data, sizeof(hdr));
+                    const int32_t w_signed = hdr.biWidth;
+                    const int32_t h_signed = hdr.biHeight;
+                    const uint32_t w = (w_signed > 0) ? static_cast<uint32_t>(w_signed) : 0u;
+                    const uint32_t height = (h_signed < 0)
+                        ? static_cast<uint32_t>(-static_cast<int64_t>(h_signed))
+                        : static_cast<uint32_t>(h_signed);
+                    const bool top_down = (h_signed < 0);
+                    const uint16_t bpp = hdr.biBitCount;
+
+                    if (w > 0 && height > 0 && w <= 16384 && height <= 16384 &&
+                        (bpp == 24 || bpp == 32) &&
+                        (hdr.biCompression == BI_RGB || hdr.biCompression == BI_BITFIELDS) &&
+                        hdr.biSize >= sizeof(BITMAPINFOHEADER) && hdr.biSize <= sz) {
+                        size_t pixel_off = hdr.biSize;
+                        if (hdr.biCompression == BI_BITFIELDS && hdr.biSize == sizeof(BITMAPINFOHEADER)) {
+                            pixel_off += 12u; // 3 DWORD color masks
+                        } else if (hdr.biClrUsed > 0) {
+                            pixel_off += static_cast<size_t>(hdr.biClrUsed) * 4u;
+                        }
+                        const size_t src_stride = ((static_cast<size_t>(w) * bpp + 31u) / 32u) * 4u;
+                        if (pixel_off + src_stride * height <= sz) {
+                            const uint8_t* src = data + pixel_off;
+                            std::vector<uint8_t> rgba(static_cast<size_t>(w) * height * 4u);
+                            bool has_nonzero_alpha = false;
+                            if (bpp == 32) {
+                                for (uint32_t y = 0; y < height && !has_nonzero_alpha; ++y) {
+                                    const uint8_t* srow = src + static_cast<size_t>(y) * src_stride;
+                                    for (uint32_t x = 0; x < w; ++x) {
+                                        if (srow[x * 4 + 3] != 0) {
+                                            has_nonzero_alpha = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            for (uint32_t y = 0; y < height; ++y) {
+                                const uint32_t sy = top_down ? y : (height - 1u - y);
+                                const uint8_t* srow = src + static_cast<size_t>(sy) * src_stride;
+                                uint8_t* drow = rgba.data() + static_cast<size_t>(y) * w * 4u;
+                                if (bpp == 24) {
+                                    for (uint32_t x = 0; x < w; ++x) {
+                                        drow[x * 4 + 0] = srow[x * 3 + 2];
+                                        drow[x * 4 + 1] = srow[x * 3 + 1];
+                                        drow[x * 4 + 2] = srow[x * 3 + 0];
+                                        drow[x * 4 + 3] = 255u;
+                                    }
+                                } else {
+                                    for (uint32_t x = 0; x < w; ++x) {
+                                        drow[x * 4 + 0] = srow[x * 4 + 2];
+                                        drow[x * 4 + 1] = srow[x * 4 + 1];
+                                        drow[x * 4 + 2] = srow[x * 4 + 0];
+                                        drow[x * 4 + 3] = has_nonzero_alpha ? srow[x * 4 + 3] : 255u;
+                                    }
+                                }
+                            }
+                            auto buf = ktui::ImageBuffer::from_rgba8(w, height, std::move(rgba));
+                            if (buf && buf->valid()) {
+                                auto dec = std::make_shared<DecodedImage>();
+                                dec->buffer = std::move(buf);
+                                dec->format = ImageFormat::Bmp;
+                                dec->file_name = "剪贴板图像";
+                                dec->codec_name = "Clipboard DIB";
+                                dec->original_width = w;
+                                dec->original_height = height;
+                                dec->file_size_bytes = static_cast<uint64_t>(sz);
+                                result = std::move(dec);
+                            }
+                        }
+                    }
+                }
+                ::GlobalUnlock(h);
+            }
+        }
+    }
+
+    ::CloseClipboard();
+    return result;
+#else
+    (void)codecs;
+    return nullptr;
+#endif
+}
+
+bool set_desktop_wallpaper(const DecodedImage* img, const std::string& utf8_path) {
+    if (!img || !img->ok() || img->is_svg || !img->buffer || !img->buffer->valid()) return false;
+
+    // Determine whether original file can be used directly (JPEG / PNG / BMP)
+    std::string target_path = utf8_path;
+    bool needs_export = target_path.empty();
+    if (!needs_export) {
+        std::string ext;
+        const size_t dot = target_path.find_last_of('.');
+        const size_t sep = target_path.find_last_of("\\/");
+        if (dot != std::string::npos && (sep == std::string::npos || dot > sep)) {
+            for (size_t i = dot + 1; i < target_path.size(); ++i) {
+                char c = target_path[i];
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                ext.push_back(c);
+            }
+        }
+        needs_export = !(ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "bmp");
+    }
+
+    if (needs_export) {
+        std::string cfg = default_settings_config_path();
+        const size_t sep = cfg.find_last_of("\\/");
+        const std::string dir = (sep == std::string::npos) ? std::string(".") : cfg.substr(0, sep);
+#if defined(_WIN32)
+        target_path = dir + "\\wallpaper.png";
+        int wlen = ::MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
+        if (wlen > 1) {
+            std::wstring wdir(static_cast<size_t>(wlen - 1), L'\0');
+            ::MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir.data(), wlen);
+            ::CreateDirectoryW(wdir.c_str(), nullptr);
+        }
+#else
+        target_path = dir + "/wallpaper.png";
+#endif
+        if (!save_image_to_file(*img->buffer, target_path)) return false;
+    }
+
+#if defined(_WIN32)
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, target_path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return false;
+    std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, target_path.c_str(), -1, wpath.data(), wlen);
+    return ::SystemParametersInfoW(
+        SPI_SETDESKWALLPAPER, 0, wpath.data(),
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != FALSE;
+#elif defined(__linux__)
+    const std::string uri = "file://" + target_path;
+    const int r1 = std::system(("gsettings set org.gnome.desktop.background picture-uri \"" + uri + "\" >/dev/null 2>&1").c_str());
+    (void)std::system(("gsettings set org.gnome.desktop.background picture-uri-dark \"" + uri + "\" >/dev/null 2>&1").c_str());
+    return r1 == 0;
+#elif defined(__APPLE__)
+    const std::string cmd = "osascript -e 'tell application \"Finder\" to set desktop picture to POSIX file \"" + target_path + "\"' >/dev/null 2>&1";
+    return std::system(cmd.c_str()) == 0;
 #else
     return false;
 #endif

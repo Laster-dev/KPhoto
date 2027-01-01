@@ -32,8 +32,10 @@ struct ChromeActions {
     std::function<void()> on_toggle_slideshow;
     std::function<void()> on_save_as;
     std::function<void()> on_copy_image;
+    std::function<void()> on_paste_image;
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
+    std::function<void()> on_set_wallpaper;
     std::function<void()> on_delete_file;
     std::function<void()> on_open_settings;
     std::function<void()> on_close_settings;

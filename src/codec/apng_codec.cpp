@@ -72,11 +72,9 @@ struct ApngFrameDesc {
     std::vector<std::span<const uint8_t>> idat_slices;
 };
 
-constexpr uint8_t kDisposeNone = 0;
 constexpr uint8_t kDisposeBackground = 1;
 constexpr uint8_t kDisposePrevious = 2;
 constexpr uint8_t kBlendSource = 0;
-constexpr uint8_t kBlendOver = 1;
 
 void composite_frame(uint8_t* canvas, uint32_t cw, uint32_t ch,
                      const uint8_t* src, const ApngFrameDesc& fd) noexcept {

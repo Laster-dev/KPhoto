@@ -105,6 +105,177 @@ std::vector<uint8_t> downsample_rgba8_bilinear(const uint8_t* src, uint32_t sw, 
     return dst;
 }
 
+std::shared_ptr<ktui::ImageBuffer> decode_jpeg_chunk_with_tables(
+    const uint8_t* raw, size_t raw_len,
+    const uint8_t* tables, size_t tables_len) {
+    if (!raw || raw_len < 2) return nullptr;
+    if (tables && tables_len >= 4) {
+        size_t tlen = tables_len;
+        if (tables[tlen - 2] == 0xFF && tables[tlen - 1] == 0xD9) {
+            tlen -= 2;
+        }
+        const uint8_t* rptr = raw;
+        size_t rlen = raw_len;
+        if (rlen >= 2 && rptr[0] == 0xFF && rptr[1] == 0xD8) {
+            rptr += 2;
+            rlen -= 2;
+        }
+        std::vector<uint8_t> merged;
+        merged.reserve(tlen + rlen);
+        merged.insert(merged.end(), tables, tables + tlen);
+        merged.insert(merged.end(), rptr, rptr + rlen);
+        return ktui::ImageBuffer::load_memory(merged.data(), merged.size(), 0);
+    }
+    return ktui::ImageBuffer::load_memory(raw, raw_len, 0);
+}
+
+void extract_jpeg_tables_from_ifd(std::span<const uint8_t> bytes, uint64_t ifd_off,
+                                  const uint8_t*& out_ptr, size_t& out_len) noexcept {
+    out_ptr = nullptr;
+    out_len = 0;
+    if (bytes.size() < 8 || ifd_off == 0) return;
+    const bool le = (bytes[0] == 'I' && bytes[1] == 'I');
+    const bool be = (bytes[0] == 'M' && bytes[1] == 'M');
+    if (!le && !be) return;
+
+    auto rd16 = [&](size_t o) -> uint16_t {
+        return le ? static_cast<uint16_t>(bytes[o] | (bytes[o + 1] << 8))
+                  : static_cast<uint16_t>((bytes[o] << 8) | bytes[o + 1]);
+    };
+    auto rd32 = [&](size_t o) -> uint32_t {
+        return le ? (static_cast<uint32_t>(bytes[o]) | (static_cast<uint32_t>(bytes[o + 1]) << 8) |
+                     (static_cast<uint32_t>(bytes[o + 2]) << 16) | (static_cast<uint32_t>(bytes[o + 3]) << 24))
+                  : ((static_cast<uint32_t>(bytes[o]) << 24) | (static_cast<uint32_t>(bytes[o + 1]) << 16) |
+                     (static_cast<uint32_t>(bytes[o + 2]) << 8) | static_cast<uint32_t>(bytes[o + 3]));
+    };
+    auto rd64 = [&](size_t o) -> uint64_t {
+        const uint64_t a = rd32(o);
+        const uint64_t b = rd32(o + 4);
+        return le ? (a | (b << 32)) : ((a << 32) | b);
+    };
+
+    const uint16_t magic = rd16(2);
+    if (magic == 42) {
+        if (ifd_off + 2 > bytes.size()) return;
+        const uint16_t n = rd16(static_cast<size_t>(ifd_off));
+        size_t pos = static_cast<size_t>(ifd_off) + 2;
+        for (uint16_t i = 0; i < n && pos + 12 <= bytes.size(); ++i, pos += 12) {
+            if (rd16(pos) == TIFFTAG_JPEGTABLES) {
+                const uint32_t cnt = rd32(pos + 4);
+                const uint32_t off = rd32(pos + 8);
+                if (cnt >= 4 && static_cast<uint64_t>(off) + cnt <= bytes.size()) {
+                    out_ptr = bytes.data() + off;
+                    out_len = cnt;
+                }
+                return;
+            }
+        }
+    } else if (magic == 43) {
+        if (ifd_off + 8 > bytes.size()) return;
+        const uint64_t n = rd64(static_cast<size_t>(ifd_off));
+        size_t pos = static_cast<size_t>(ifd_off) + 8;
+        for (uint64_t i = 0; i < n && pos + 20 <= bytes.size(); ++i, pos += 20) {
+            if (rd16(pos) == TIFFTAG_JPEGTABLES) {
+                const uint64_t cnt = rd64(pos + 4);
+                const uint64_t off = rd64(pos + 12);
+                if (cnt >= 4 && cnt <= 16ULL * 1024ULL * 1024ULL && off + cnt <= bytes.size()) {
+                    out_ptr = bytes.data() + off;
+                    out_len = static_cast<size_t>(cnt);
+                }
+                return;
+            }
+        }
+    }
+}
+
+bool decode_jpeg_tiff_fallback(TIFF* tif, std::span<const uint8_t> file_bytes,
+                               uint32_t w, uint32_t h, std::vector<uint8_t>& out_rgba) {
+    uint16_t comp = 0;
+    if (!TIFFGetField(tif, TIFFTAG_COMPRESSION, &comp) || comp != COMPRESSION_JPEG) {
+        return false;
+    }
+
+    uint32_t tables_len_u32 = 0;
+    void* tables_ptr = nullptr;
+    const uint8_t* tables = nullptr;
+    size_t tables_len = 0;
+    if (TIFFGetField(tif, TIFFTAG_JPEGTABLES, &tables_len_u32, &tables_ptr) && tables_ptr && tables_len_u32 >= 4) {
+        tables = static_cast<const uint8_t*>(tables_ptr);
+        tables_len = tables_len_u32;
+    } else {
+        extract_jpeg_tables_from_ifd(file_bytes, static_cast<uint64_t>(TIFFCurrentDirOffset(tif)), tables, tables_len);
+    }
+
+    out_rgba.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+    bool any_decoded = false;
+
+    if (TIFFIsTiled(tif)) {
+        uint32_t tw = 0, th = 0;
+        uint64_t* byte_counts = nullptr;
+        if (!TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tw) ||
+            !TIFFGetField(tif, TIFFTAG_TILELENGTH, &th) ||
+            !TIFFGetField(tif, TIFFTAG_TILEBYTECOUNTS, &byte_counts) ||
+            tw == 0 || th == 0 || !byte_counts) {
+            return false;
+        }
+        const ttile_t num_tiles = TIFFNumberOfTiles(tif);
+        std::vector<uint8_t> raw_buf;
+        for (uint32_t ty = 0; ty < h; ty += th) {
+            for (uint32_t tx = 0; tx < w; tx += tw) {
+                const ttile_t tidx = TIFFComputeTile(tif, tx, ty, 0, 0);
+                if (tidx >= num_tiles) continue;
+                const uint64_t bc = byte_counts[tidx];
+                if (bc < 2 || bc > 64ULL * 1024ULL * 1024ULL) continue;
+                raw_buf.resize(static_cast<size_t>(bc));
+                const tmsize_t nread = TIFFReadRawTile(tif, tidx, raw_buf.data(), static_cast<tmsize_t>(bc));
+                if (nread <= 0) continue;
+                auto tile = decode_jpeg_chunk_with_tables(raw_buf.data(), static_cast<size_t>(nread), tables, tables_len);
+                if (!tile || !tile->valid()) continue;
+                any_decoded = true;
+                const uint32_t copy_w = std::min<uint32_t>({tw, tile->width, w - tx});
+                const uint32_t copy_h = std::min<uint32_t>({th, tile->height, h - ty});
+                for (uint32_t row = 0; row < copy_h; ++row) {
+                    std::memcpy(
+                        out_rgba.data() + (static_cast<size_t>(ty + row) * w + tx) * 4u,
+                        tile->pixels.data() + static_cast<size_t>(row) * tile->width * 4u,
+                        static_cast<size_t>(copy_w) * 4u);
+                }
+            }
+        }
+    } else {
+        uint32_t rps = h;
+        (void)TIFFGetFieldDefaulted(tif, TIFFTAG_ROWSPERSTRIP, &rps);
+        if (rps == 0) rps = h;
+        uint64_t* byte_counts = nullptr;
+        if (!TIFFGetField(tif, TIFFTAG_STRIPBYTECOUNTS, &byte_counts) || !byte_counts) {
+            return false;
+        }
+        const tstrip_t num_strips = TIFFNumberOfStrips(tif);
+        std::vector<uint8_t> raw_buf;
+        for (uint32_t sy = 0; sy < h; sy += rps) {
+            const tstrip_t sidx = TIFFComputeStrip(tif, sy, 0);
+            if (sidx >= num_strips) continue;
+            const uint64_t bc = byte_counts[sidx];
+            if (bc < 2 || bc > 64ULL * 1024ULL * 1024ULL) continue;
+            raw_buf.resize(static_cast<size_t>(bc));
+            const tmsize_t nread = TIFFReadRawStrip(tif, sidx, raw_buf.data(), static_cast<tmsize_t>(bc));
+            if (nread <= 0) continue;
+            auto strip = decode_jpeg_chunk_with_tables(raw_buf.data(), static_cast<size_t>(nread), tables, tables_len);
+            if (!strip || !strip->valid()) continue;
+            any_decoded = true;
+            const uint32_t copy_w = std::min<uint32_t>(w, strip->width);
+            const uint32_t copy_h = std::min<uint32_t>({rps, strip->height, h - sy});
+            for (uint32_t row = 0; row < copy_h; ++row) {
+                std::memcpy(
+                    out_rgba.data() + static_cast<size_t>(sy + row) * w * 4u,
+                    strip->pixels.data() + static_cast<size_t>(row) * strip->width * 4u,
+                    static_cast<size_t>(copy_w) * 4u);
+            }
+        }
+    }
+    return any_decoded;
+}
+
 class TiffCodec final : public IImageCodec {
 public:
     TiffCodec() {
@@ -150,21 +321,26 @@ public:
                 continue;
             }
 
+            std::vector<uint8_t> rgba;
             std::vector<uint32_t> raster(static_cast<size_t>(w) * h);
-            if (!TIFFReadRGBAImageOriented(tif, w, h, raster.data(), ORIENTATION_TOPLEFT, 0)) {
-                continue;
+            if (TIFFReadRGBAImageOriented(tif, w, h, raster.data(), ORIENTATION_TOPLEFT, 0)) {
+                rgba.resize(static_cast<size_t>(w) * h * 4u);
+                for (size_t i = 0; i < raster.size(); ++i) {
+                    const uint32_t px = raster[i];
+                    rgba[i * 4u + 0] = static_cast<uint8_t>(TIFFGetR(px));
+                    rgba[i * 4u + 1] = static_cast<uint8_t>(TIFFGetG(px));
+                    rgba[i * 4u + 2] = static_cast<uint8_t>(TIFFGetB(px));
+                    rgba[i * 4u + 3] = static_cast<uint8_t>(TIFFGetA(px));
+                }
+                raster.clear();
+                raster.shrink_to_fit();
+            } else {
+                raster.clear();
+                raster.shrink_to_fit();
+                if (!decode_jpeg_tiff_fallback(tif, bytes, w, h, rgba)) {
+                    continue;
+                }
             }
-
-            std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
-            for (size_t i = 0; i < raster.size(); ++i) {
-                const uint32_t px = raster[i];
-                rgba[i * 4u + 0] = static_cast<uint8_t>(TIFFGetR(px));
-                rgba[i * 4u + 1] = static_cast<uint8_t>(TIFFGetG(px));
-                rgba[i * 4u + 2] = static_cast<uint8_t>(TIFFGetB(px));
-                rgba[i * 4u + 3] = static_cast<uint8_t>(TIFFGetA(px));
-            }
-            raster.clear();
-            raster.shrink_to_fit();
 
             uint32_t final_w = w;
             uint32_t final_h = h;

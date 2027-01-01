@@ -132,4 +132,7 @@ void apply_exif_orientation(ktui::ImageBuffer& buf, uint16_t orientation);
 // Rotate a decoded RGBA8 ImageBuffer by 90 degrees clockwise or counter-clockwise
 std::shared_ptr<ktui::ImageBuffer> rotate_image_90(const ktui::ImageBuffer& src, bool clockwise);
 
+// Flip a decoded RGBA8 ImageBuffer horizontally (mirror) or vertically
+std::shared_ptr<ktui::ImageBuffer> flip_image(const ktui::ImageBuffer& src, bool horizontal);
+
 } // namespace kphoto

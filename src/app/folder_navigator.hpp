@@ -118,6 +118,21 @@ public:
         return m_files[static_cast<size_t>(m_index)];
     }
 
+    std::string remove_current() {
+        if (m_files.empty() || m_index < 0 || m_index >= static_cast<int>(m_files.size())) {
+            return {};
+        }
+        m_files.erase(m_files.begin() + m_index);
+        if (m_files.empty()) {
+            m_index = -1;
+            return {};
+        }
+        if (m_index >= static_cast<int>(m_files.size())) {
+            m_index = static_cast<int>(m_files.size()) - 1;
+        }
+        return m_files[static_cast<size_t>(m_index)];
+    }
+
 private:
     static bool has_supported_ext(std::string_view name) {
         const size_t dot = name.find_last_of('.');

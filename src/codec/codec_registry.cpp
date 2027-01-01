@@ -687,6 +687,30 @@ std::shared_ptr<ktui::ImageBuffer> rotate_image_90(const ktui::ImageBuffer& src,
     return ktui::ImageBuffer::from_rgba8(dw, dh, std::move(rotated));
 }
 
+std::shared_ptr<ktui::ImageBuffer> flip_image(const ktui::ImageBuffer& src, bool horizontal) {
+    if (!src.valid()) return nullptr;
+    const uint16_t ori = horizontal ? 2 : 4;
+    const uint32_t sw = src.width;
+    const uint32_t sh = src.height;
+    uint32_t dw = sw, dh = sh;
+
+    if (!src.frames.empty()) {
+        std::vector<ktui::ImageFrame> frames;
+        frames.reserve(src.frames.size());
+        for (const auto& fr : src.frames) {
+            ktui::ImageFrame out_fr{};
+            out_fr.delay_ms = fr.delay_ms;
+            transform_rgba_pixels(fr.pixels.data(), sw, sh, out_fr.pixels, dw, dh, ori);
+            frames.push_back(std::move(out_fr));
+        }
+        return ktui::ImageBuffer::from_frames(dw, dh, std::move(frames));
+    }
+
+    std::vector<uint8_t> flipped;
+    transform_rgba_pixels(src.pixels.data(), sw, sh, flipped, dw, dh, ori);
+    return ktui::ImageBuffer::from_rgba8(dw, dh, std::move(flipped));
+}
+
 // ==================== CodecRegistry ====================
 CodecRegistry::CodecRegistry() {
     register_codec(create_jpeg_turbo_codec());

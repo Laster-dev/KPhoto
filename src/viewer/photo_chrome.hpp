@@ -22,10 +22,14 @@ struct ChromeActions {
     std::function<void(float)> on_zoom_set_percent; // e.g. 25, 50, 100, 200, 400
     std::function<void()> on_rotate_left;
     std::function<void()> on_rotate_right;
+    std::function<void()> on_flip_horizontal;
+    std::function<void()> on_flip_vertical;
     std::function<void(bool)> on_toggle_info;
     std::function<void(bool)> on_toggle_fullscreen;
+    std::function<void()> on_copy_image;
     std::function<void()> on_copy_path;
     std::function<void()> on_reveal_in_explorer;
+    std::function<void()> on_delete_file;
     std::function<void()> on_open_settings;
     std::function<void()> on_close_settings;
 };
@@ -77,7 +81,7 @@ private:
 
     void rebuild_layout();
     void setup_behavior();
-    int hit_test(ktui::PointF p) const noexcept;
+    int hit_test_button(ktui::PointF p) const noexcept;
     void trigger(int id, const ktui::Rect& rect);
     void open_more_menu(const ktui::Rect& anchor_rect);
 
@@ -123,7 +127,7 @@ private:
 
     void rebuild_layout();
     void setup_behavior();
-    int hit_test(ktui::PointF p) const noexcept;
+    int hit_test_button(ktui::PointF p) const noexcept;
     void trigger(int id, const ktui::Rect& rect);
     void open_zoom_menu(const ktui::Rect& anchor_rect);
 

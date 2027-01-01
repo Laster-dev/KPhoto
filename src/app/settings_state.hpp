@@ -57,6 +57,10 @@ struct SettingsState {
     ktui::State<bool> upscale_small_images{false};
     ktui::State<bool> loop_navigation{true};
     ktui::State<bool> always_on_top{false};
+
+    // Remembered window geometry
+    float window_width{1120.0f};
+    float window_height{720.0f};
 };
 
 [[nodiscard]] std::string default_settings_config_path();

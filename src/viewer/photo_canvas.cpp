@@ -190,6 +190,19 @@ void RenderPhotoCanvas::rotate_90(bool clockwise) {
     notify_zoom();
 }
 
+void RenderPhotoCanvas::flip(bool horizontal) {
+    if (!m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer) return;
+    auto flipped = flip_image(*m_image->buffer, horizontal);
+    if (!flipped) return;
+    m_image->buffer = std::move(flipped);
+    if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
+        m_image->pages[m_image->current_page] = m_image->buffer;
+    }
+    m_last_anim_frame = 0;
+    m_anim_revision = 0;
+    mark_needs_paint();
+}
+
 bool RenderPhotoCanvas::set_page(size_t page_index) {
     if (!m_image || !m_image->is_multipage()) return false;
     if (page_index >= m_image->pages.size() || page_index == m_image->current_page) return false;

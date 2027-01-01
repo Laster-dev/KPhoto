@@ -332,6 +332,8 @@ void load_settings_config(SettingsState& state) {
         else if (key == "loop_navigation") state.loop_navigation.set(parse_int(val, 1) != 0);
         else if (key == "always_on_top") state.always_on_top.set(parse_int(val, 0) != 0);
         else if (key == "settings_pivot_idx") state.settings_pivot_idx.set(std::clamp(parse_int(val, 0), 0, 2));
+        else if (key == "window_width") state.window_width = static_cast<float>(std::clamp(parse_double(val, 1120.0), 600.0, 3840.0));
+        else if (key == "window_height") state.window_height = static_cast<float>(std::clamp(parse_double(val, 720.0), 400.0, 2160.0));
     }
     std::fclose(fp);
 }
@@ -367,6 +369,8 @@ void save_settings_config(const SettingsState& state) {
     std::fprintf(fp, "loop_navigation=%d\n", state.loop_navigation.get() ? 1 : 0);
     std::fprintf(fp, "always_on_top=%d\n", state.always_on_top.get() ? 1 : 0);
     std::fprintf(fp, "settings_pivot_idx=%d\n", std::clamp(state.settings_pivot_idx.get(), 0, 2));
+    std::fprintf(fp, "window_width=%.0f\n", std::clamp(state.window_width, 600.0f, 3840.0f));
+    std::fprintf(fp, "window_height=%.0f\n", std::clamp(state.window_height, 400.0f, 2160.0f));
     std::fclose(fp);
 }
 

@@ -16,14 +16,14 @@ A lightweight, fast photo viewer built with C++20 and [KerneTile](https://github
 
 | 类别 | 格式 | 扩展名 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **常见位图** | JPEG | `.jpg`, `.jpeg`, `.jpe` | 基于 `libjpeg-turbo` SIMD 极速解码（支持大图快速 DCT 降采样与 CMYK 回退）；支持 EXIF 自动方向矫正与 APP2 ICC 色彩管理 |
+| **常见位图** | JPEG | `.jpg`, `.jpeg`, `.jpe` | 内置跨平台解码（可选开启 `-DKPHOTO_ENABLE_LIBJPEG_TURBO=ON` 启用 `libjpeg-turbo` SIMD）；支持 EXIF 自动方向矫正与 APP2 ICC 色彩管理 |
 | | PNG | `.png` | 静态图（含 Alpha 透明通道）；支持 `iCCP` / `sRGB` 色彩配置 |
 | | APNG | `.apng`, `.png` | 纯 C++20 多帧透明动图完整合成播放（完整支持 `NONE` / `BACKGROUND` / `PREVIOUS` 与 `SOURCE` / `OVER` 混合，96 MB 内存保护） |
 | | BMP | `.bmp`, `.dib` | 静态图 |
 | | GIF | `.gif` | 静态图与多帧动图（内置 180 帧 / 48 MB 内存保护） |
 | **现代次世代格式** | WebP | `.webp` | 静态图与多帧动图（内嵌 `libwebp`，默认开启 `KPHOTO_ENABLE_WEBP=ON`，动图 96 MB 内存上限；支持 EXIF 自动方向矫正与 `ICCP` 色彩管理） |
 | | HEIC / HEIF | `.heic`, `.heif`, `.hif` | 基于 `libheif` + `libde265`（默认开启 `KPHOTO_ENABLE_HEIF_AVIF=ON`）；支持 iPhone/相机照片、Alpha 透明通道、EXIF 信息与 ICC 色彩管理 |
-| | AVIF | `.avif` | 基于 `libheif` + `libaom`（仅解码器模式）；支持 AV1 静图、Alpha 透明通道、EXIF 信息与 ICC 色彩管理 |
+| | AVIF | `.avif` | 基于 `libheif` + `dav1d`（纯 CMake 8-bit 轻量解码器，零 Meson/Perl 依赖）；支持 AV1 静图、Alpha 透明通道、EXIF 信息与 ICC 色彩管理 |
 | | QOI | `.qoi` | 纯 C++20 零依赖原生解码 |
 | **专业 / 设计 / 3D** | TIFF | `.tif`, `.tiff` | 基于 `libtiff`（支持 LZW / Deflate / JPEG / PackBits / 无压缩及 BigTIFF），支持多页 TIFF 翻页（底部翻页按钮或 `PageUp` / `PageDown`）与逐页 ICC 色彩管理 |
 | | PSD | `.psd` | 纯 C++20 解析 Photoshop 合成预览（支持 Raw / PackBits RLE、Grayscale / RGB / CMYK、8/16-bit 及 `0x040F` 内嵌 ICC） |
@@ -78,8 +78,13 @@ KPhoto/
 需要支持 C++20 的编译器（Windows 推荐 Visual Studio 2022/2026 + CMake + Ninja），默认采用 **Pure-GDI 纯 CPU 光栅绘制**（零 D3D12 依赖，极低内存与秒开）：
 
 ```powershell
+# MSVC 发布版
 cmake --preset win-msvc-release
 cmake --build --preset win-msvc-release
+
+# Clang-CL 极致体积发布版（-Oz -flto + lld-link，单文件约 2.3 MB）
+cmake --preset win-clang-release
+cmake --build --preset win-clang-release
 ```
 
 ## 开源协议 / License

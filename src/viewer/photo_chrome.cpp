@@ -44,17 +44,17 @@ RenderPhotoTopBar::RenderPhotoTopBar(ChromeActions actions)
 
 void RenderPhotoTopBar::setup_behavior() {
     m_tap.allow_pointer_predicate = [this](const ktui::PointerEvent& e) {
-        return e.button == ktui::PointerButton::Primary && hit_test(e.local_position) >= 0;
+        return e.button == ktui::PointerButton::Primary && hit_test_button(e.local_position) >= 0;
     };
     m_tap.on_tap_down = [this](const ktui::PointerEvent& e) {
-        m_pressed = hit_test(e.local_position);
+        m_pressed = hit_test_button(e.local_position);
         mark_needs_paint();
     };
     m_tap.on_tap = [this](const ktui::PointerEvent& e) {
         const int p = m_pressed;
         m_pressed = -1;
         mark_needs_paint();
-        if (p >= 0 && hit_test(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
+        if (p >= 0 && hit_test_button(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
             trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
         }
     };
@@ -67,7 +67,7 @@ void RenderPhotoTopBar::setup_behavior() {
     add_recognizer(&m_tap);
 
     on_pointer_hover = [this](ktui::PointerEvent& e) {
-        const int h = hit_test(e.local_position);
+        const int h = hit_test_button(e.local_position);
         if (h != m_hovered) {
             m_hovered = h;
             cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
@@ -156,19 +156,6 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.28f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.28f};
 
-    const ktui::Color pill_bg = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.065f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.045f};
-    const ktui::Color pill_hov = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.105f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.075f};
-    const ktui::Color pill_prs = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.045f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.030f};
-    const ktui::Color pill_border = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.09f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.08f};
-
     const ktui::Color icon_hov = theme.is_dark
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.07f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.05f};
@@ -229,7 +216,7 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
     }
 }
 
-int RenderPhotoTopBar::hit_test(ktui::PointF p) const noexcept {
+int RenderPhotoTopBar::hit_test_button(ktui::PointF p) const noexcept {
     for (int i = 0; i < static_cast<int>(m_btns.size()); ++i) {
         if (!m_btns[static_cast<size_t>(i)].disabled && m_btns[static_cast<size_t>(i)].rect.contains(p)) {
             return i;
@@ -243,7 +230,22 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
     if (!win) return;
 
     const bool no_img = !m_snap.has_image;
+    const bool no_rot = !m_snap.can_rotate;
     std::vector<ktui::MenuFlyoutItem> items;
+    items.push_back(ktui::MenuFlyoutItem("水平翻转")
+        .shortcut("H")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_flip_horizontal]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("垂直翻转")
+        .shortcut("V")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_flip_vertical]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem::separator());
+    items.push_back(ktui::MenuFlyoutItem("复制图像")
+        .svg(icons::kPathCopy)
+        .shortcut("Ctrl+C")
+        .disabled(no_rot)
+        .on_click([cb = m_actions.on_copy_image]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("复制为路径")
         .svg(icons::kPathCopy)
         .shortcut("Ctrl+Shift+C")
@@ -254,6 +256,10 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .shortcut("Ctrl+Shift+E")
         .disabled(no_img)
         .on_click([cb = m_actions.on_reveal_in_explorer]() { if (cb) cb(); }));
+    items.push_back(ktui::MenuFlyoutItem("移至回收站")
+        .shortcut("Delete")
+        .disabled(no_img)
+        .on_click([cb = m_actions.on_delete_file]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem::separator());
     items.push_back(ktui::MenuFlyoutItem("设置")
         .svg(icons::kPathSettings)
@@ -296,17 +302,17 @@ RenderPhotoBottomBar::RenderPhotoBottomBar(ChromeActions actions)
 
 void RenderPhotoBottomBar::setup_behavior() {
     m_tap.allow_pointer_predicate = [this](const ktui::PointerEvent& e) {
-        return e.button == ktui::PointerButton::Primary && hit_test(e.local_position) >= 0;
+        return e.button == ktui::PointerButton::Primary && hit_test_button(e.local_position) >= 0;
     };
     m_tap.on_tap_down = [this](const ktui::PointerEvent& e) {
-        m_pressed = hit_test(e.local_position);
+        m_pressed = hit_test_button(e.local_position);
         mark_needs_paint();
     };
     m_tap.on_tap = [this](const ktui::PointerEvent& e) {
         const int p = m_pressed;
         m_pressed = -1;
         mark_needs_paint();
-        if (p >= 0 && hit_test(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
+        if (p >= 0 && hit_test_button(e.local_position) == p && p < static_cast<int>(m_btns.size())) {
             trigger(m_btns[static_cast<size_t>(p)].id, m_btns[static_cast<size_t>(p)].rect);
         }
     };
@@ -319,7 +325,7 @@ void RenderPhotoBottomBar::setup_behavior() {
     add_recognizer(&m_tap);
 
     on_pointer_hover = [this](ktui::PointerEvent& e) {
-        const int h = hit_test(e.local_position);
+        const int h = hit_test_button(e.local_position);
         if (h != m_hovered) {
             m_hovered = h;
             cursor_shape = (h >= 0) ? ktui::CursorShape::PointingHand : ktui::CursorShape::Arrow;
@@ -467,12 +473,6 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
     const ktui::Color toggle_bg = theme.is_dark
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.11f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.08f};
-    const ktui::Color pill_bg = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.065f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.045f};
-    const ktui::Color pill_border = theme.is_dark
-        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.08f}
-        : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
 
     // Left dimensions readout (e.g. [icon] 800 × 450)
     if (!m_snap.dimensions_text.empty()) {
@@ -528,7 +528,7 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
     }
 }
 
-int RenderPhotoBottomBar::hit_test(ktui::PointF p) const noexcept {
+int RenderPhotoBottomBar::hit_test_button(ktui::PointF p) const noexcept {
     for (int i = 0; i < static_cast<int>(m_btns.size()); ++i) {
         if (!m_btns[static_cast<size_t>(i)].disabled && m_btns[static_cast<size_t>(i)].rect.contains(p)) {
             return i;

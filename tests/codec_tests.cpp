@@ -8,9 +8,14 @@
 #include <cstring>
 #include <vector>
 
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
 #include <jpeglib.h>
+#endif
 #include <tiffio.h>
 #include <zlib.h>
+#if defined(KPHOTO_HAS_HEIF_AVIF)
+#include <libheif/heif.h>
+#endif
 
 namespace {
 
@@ -144,6 +149,7 @@ std::vector<uint8_t> build_display_p3_icc() {
     return icc;
 }
 
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
 std::vector<uint8_t> encode_jpeg_rgb(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b,
                                      const std::vector<uint8_t>* icc = nullptr) {
     jpeg_compress_struct cinfo{};
@@ -189,6 +195,7 @@ std::vector<uint8_t> encode_jpeg_rgb(uint32_t w, uint32_t h, uint8_t r, uint8_t 
     std::free(out_buf);
     return result;
 }
+#endif
 
 void test_apng(const kphoto::CodecRegistry& codecs) {
     static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
@@ -272,6 +279,7 @@ void test_apng(const kphoto::CodecRegistry& codecs) {
     std::printf("[PASS] APNG multi-frame alpha compositing\n");
 }
 
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
 void test_jpeg_turbo(const kphoto::CodecRegistry& codecs) {
     auto jpg = encode_jpeg_rgb(64, 48, 220, 80, 40);
     auto img = codecs.decode_memory(jpg, "sample.jpg");
@@ -296,6 +304,7 @@ void test_jpeg_turbo(const kphoto::CodecRegistry& codecs) {
     CHECK(small.original_width <= 32 && small.original_height <= 32, "libjpeg-turbo respected max_dimension");
     std::printf("[PASS] libjpeg-turbo SIMD decode & DCT downscaling\n");
 }
+#endif
 
 struct MemTiffBuf {
     std::vector<uint8_t> data;
@@ -373,7 +382,11 @@ void test_multipage_tiff(const kphoto::CodecRegistry& codecs) {
 
     write_tiff_page(tif, 32, 24, COMPRESSION_LZW, 0, 0, 255);           // Page 1: LZW Blue
     write_tiff_page(tif, 24, 32, COMPRESSION_ADOBE_DEFLATE, 0, 255, 0); // Page 2: Deflate Green
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
     write_tiff_page(tif, 32, 32, COMPRESSION_JPEG, 255, 0, 0);          // Page 3: JPEG Red
+#else
+    write_tiff_page(tif, 32, 32, COMPRESSION_PACKBITS, 255, 0, 0);      // Page 3: PackBits Red
+#endif
     TIFFClose(tif);
 
     auto img = codecs.decode_memory(buf.data, "multipage.tif");
@@ -396,20 +409,51 @@ void test_multipage_tiff(const kphoto::CodecRegistry& codecs) {
         CHECK(img.pages[2]->pixels[0] >= 245 && img.pages[2]->pixels[1] <= 10 && img.pages[2]->pixels[2] <= 10,
               "TIFF page 3 JPEG pixel is Red");
     }
-    std::printf("[PASS] libtiff multi-page (LZW + Deflate + JPEG)\n");
+    std::printf("[PASS] libtiff multi-page (LZW + Deflate + %s)\n",
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+                "JPEG"
+#else
+                "PackBits"
+#endif
+    );
+
+    // Optional real-world JPEG-in-TIFF fixture from bundled libtiff test images
+    const std::string quad_tile = "D:/KPhoto/build/release/_deps/libtiff-src/test/images/quad-tile.jpg.tiff";
+    std::vector<uint8_t> qt_bytes;
+    if (kphoto::read_file_bytes(quad_tile, qt_bytes)) {
+        auto qt_img = codecs.decode_memory(qt_bytes, "quad-tile.jpg.tiff");
+        CHECK(qt_img.ok(), "quad-tile.jpg.tiff (JPEG-compressed tiled TIFF) decoded");
+        CHECK(qt_img.original_width == 512 && qt_img.original_height == 384, "quad-tile.jpg.tiff is 512x384");
+        if (qt_img.ok()) {
+            // Verify image is NOT flat gray (#808080): must contain real color variance across tiles
+            bool has_color = false;
+            const auto& px = qt_img.buffer->pixels;
+            for (size_t i = 0; i + 3 < px.size(); i += 64) {
+                if (std::abs(int(px[i]) - int(px[i + 1])) > 15 ||
+                    std::abs(int(px[i]) - int(px[i + 2])) > 15 ||
+                    std::abs(int(px[i]) - 128) > 30) {
+                    has_color = true;
+                    break;
+                }
+            }
+            CHECK(has_color, "quad-tile.jpg.tiff decoded with real color pixels (not flat gray)");
+        }
+        std::printf("[PASS] quad-tile.jpg.tiff (JPEG-compressed tiled TIFF via zero-overhead fallback)\n");
+    }
 }
 
 void test_icc_color_management(const kphoto::CodecRegistry& codecs) {
     auto p3_icc = build_display_p3_icc();
     CHECK(kphoto::parse_icc_description(p3_icc) == "Display P3", "ICC desc parsed as Display P3");
 
-    // 1. Display P3 embedded in JPEG APP2
-    auto jpg = encode_jpeg_rgb(16, 16, 200, 60, 40, &p3_icc);
     kphoto::DecodeOptions opt_on{};
     opt_on.apply_icc_profile = true;
     kphoto::DecodeOptions opt_off{};
     opt_off.apply_icc_profile = false;
 
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
+    // 1. Display P3 embedded in JPEG APP2
+    auto jpg = encode_jpeg_rgb(16, 16, 200, 60, 40, &p3_icc);
     auto img_managed = codecs.decode_memory(jpg, "p3.jpg", opt_on);
     auto img_raw = codecs.decode_memory(jpg, "p3.jpg", opt_off);
     CHECK(img_managed.ok() && img_raw.ok(), "Display P3 JPEG decoded");
@@ -421,6 +465,7 @@ void test_icc_color_management(const kphoto::CodecRegistry& codecs) {
         const int r_raw = img_raw.buffer->pixels[0];
         CHECK(r_managed > r_raw + 5, "Display P3 -> sRGB shifted red channel significantly");
     }
+#endif
 
     // 2. Display P3 embedded in PNG iCCP (zlib-compressed)
     static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
@@ -572,18 +617,39 @@ void test_tga_pnm_hdr_psd_dds(const kphoto::CodecRegistry& codecs) {
     std::printf("[PASS] Pure C++20 codecs (TGA / PNM+PAM / HDR / PSD+ICC / DDS BC1)\n");
 }
 
+void test_flip_image() {
+    // 2x2 RGBA8: [R, G / B, W]
+    std::vector<uint8_t> px = {
+        255, 0, 0, 255,    0, 255, 0, 255,
+        0, 0, 255, 255,    255, 255, 255, 255,
+    };
+    auto src = ktui::ImageBuffer::from_rgba8(2, 2, std::move(px));
+    auto fh = kphoto::flip_image(*src, true);
+    CHECK(fh && fh->valid() && fh->width == 2 && fh->height == 2, "Horizontal flip succeeded");
+    if (fh && fh->valid()) {
+        CHECK(fh->pixels[0] == 0 && fh->pixels[1] == 255 && fh->pixels[2] == 0, "Flip H top-left == Green");
+        CHECK(fh->pixels[4] == 255 && fh->pixels[5] == 0 && fh->pixels[6] == 0, "Flip H top-right == Red");
+    }
+    auto fv = kphoto::flip_image(*src, false);
+    CHECK(fv && fv->valid() && fv->width == 2 && fv->height == 2, "Vertical flip succeeded");
+    if (fv && fv->valid()) {
+        CHECK(fv->pixels[0] == 0 && fv->pixels[1] == 0 && fv->pixels[2] == 255, "Flip V top-left == Blue");
+        CHECK(fv->pixels[8] == 255 && fv->pixels[9] == 0 && fv->pixels[10] == 0, "Flip V bottom-left == Red");
+    }
+    std::printf("[PASS] Image horizontal & vertical flip\n");
+}
+
 #if defined(KPHOTO_HAS_HEIF_AVIF)
-#include <libheif/heif.h>
 void test_heif_avif_support() {
     CHECK(heif_have_decoder_for_format(heif_compression_HEVC) != 0, "libheif has HEVC (libde265) decoder");
-    CHECK(heif_have_decoder_for_format(heif_compression_AV1) != 0, "libheif has AV1 (libaom) decoder");
+    CHECK(heif_have_decoder_for_format(heif_compression_AV1) != 0, "libheif has AV1 (dav1d) decoder");
 
     // Verify ISO BMFF magic-byte format detection for HEIC and AVIF
     const uint8_t heic_hdr[16] = {0, 0, 0, 16, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0};
     const uint8_t avif_hdr[20] = {0, 0, 0, 20, 'f', 't', 'y', 'p', 'm', 'i', 'f', '1', 0, 0, 0, 0, 'a', 'v', 'i', 'f'};
     CHECK(kphoto::detect_image_format(heic_hdr, "heic") == kphoto::ImageFormat::Heif, "HEIC ftyp detected as Heif");
     CHECK(kphoto::detect_image_format(avif_hdr, "avif") == kphoto::ImageFormat::Avif, "AVIF ftyp detected as Avif");
-    std::printf("[PASS] libheif HEVC (libde265) & AV1 (libaom) decoders + ftyp detection\n");
+    std::printf("[PASS] libheif HEVC (libde265) & AV1 (dav1d) decoders + ftyp detection\n");
 }
 #endif
 
@@ -592,10 +658,13 @@ void test_heif_avif_support() {
 int main() {
     kphoto::CodecRegistry codecs;
     test_apng(codecs);
+#if defined(KPHOTO_HAS_LIBJPEG_TURBO)
     test_jpeg_turbo(codecs);
+#endif
     test_multipage_tiff(codecs);
     test_icc_color_management(codecs);
     test_tga_pnm_hdr_psd_dds(codecs);
+    test_flip_image();
 #if defined(KPHOTO_HAS_HEIF_AVIF)
     test_heif_avif_support();
 #endif

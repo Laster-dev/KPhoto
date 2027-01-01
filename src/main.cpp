@@ -143,6 +143,87 @@ void reveal_file_in_os(const std::string& utf8_path) {
 #endif
 }
 
+bool copy_image_to_clipboard(const kphoto::DecodedImage* img) {
+    if (!img || !img->ok() || img->is_svg || !img->buffer || !img->buffer->valid()) return false;
+#if defined(_WIN32)
+    const auto& buf = *img->buffer;
+    const uint8_t* src = buf.frames.empty() ? buf.pixels.data() : buf.frames.front().pixels.data();
+    const uint32_t w = buf.width;
+    const uint32_t h = buf.height;
+    if (!src || w == 0 || h == 0) return false;
+
+    const size_t pixel_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+    const size_t total_bytes = sizeof(BITMAPV5HEADER) + pixel_bytes;
+    HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, total_bytes);
+    if (!hmem) return false;
+    auto* dst = static_cast<uint8_t*>(::GlobalLock(hmem));
+    if (!dst) {
+        ::GlobalFree(hmem);
+        return false;
+    }
+
+    BITMAPV5HEADER hdr{};
+    hdr.bV5Size = sizeof(BITMAPV5HEADER);
+    hdr.bV5Width = static_cast<LONG>(w);
+    hdr.bV5Height = -static_cast<LONG>(h); // top-down
+    hdr.bV5Planes = 1;
+    hdr.bV5BitCount = 32;
+    hdr.bV5Compression = BI_BITFIELDS;
+    hdr.bV5SizeImage = static_cast<DWORD>(pixel_bytes);
+    hdr.bV5RedMask   = 0x00FF0000u;
+    hdr.bV5GreenMask = 0x0000FF00u;
+    hdr.bV5BlueMask  = 0x000000FFu;
+    hdr.bV5AlphaMask = 0xFF000000u;
+    hdr.bV5CSType = LCS_sRGB;
+    hdr.bV5Intent = LCS_GM_IMAGES;
+    std::memcpy(dst, &hdr, sizeof(hdr));
+
+    uint8_t* px = dst + sizeof(hdr);
+    const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (size_t i = 0; i < count; ++i) {
+        px[i * 4 + 0] = src[i * 4 + 2]; // B
+        px[i * 4 + 1] = src[i * 4 + 1]; // G
+        px[i * 4 + 2] = src[i * 4 + 0]; // R
+        px[i * 4 + 3] = src[i * 4 + 3]; // A
+    }
+    ::GlobalUnlock(hmem);
+
+    if (!::OpenClipboard(nullptr)) {
+        ::GlobalFree(hmem);
+        return false;
+    }
+    ::EmptyClipboard();
+    if (!::SetClipboardData(CF_DIBV5, hmem)) {
+        ::CloseClipboard();
+        ::GlobalFree(hmem);
+        return false;
+    }
+    ::CloseClipboard();
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool move_file_to_recycle_bin(const std::string& utf8_path) {
+    if (utf8_path.empty()) return false;
+#if defined(_WIN32)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return false;
+    std::wstring wpath(static_cast<size_t>(wlen + 1), L'\0'); // double-null terminated
+    MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, wpath.data(), wlen);
+    wpath[static_cast<size_t>(wlen)] = L'\0';
+
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = wpath.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    return ::SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+#else
+    return false;
+#endif
+}
+
 std::string get_startup_file_arg(int argc, char** argv) {
 #if defined(_WIN32)
     int wargc = 0;
@@ -169,9 +250,13 @@ int main(int argc, char** argv) {
     ktui::Application app;
     app.set_theme(ktui::Theme::dark());
 
+    kphoto::SettingsState settings_state;
+    settings_state.app = &app;
+    kphoto::load_settings_config(settings_state);
+
     ktui::WindowDesc desc;
     desc.title = "KPhoto";
-    desc.size = {1120.0f, 720.0f};
+    desc.size = {settings_state.window_width, settings_state.window_height};
     desc.min_size = {600.0f, 400.0f};
     desc.decorated = false;
     desc.custom_titlebar = true;
@@ -186,10 +271,7 @@ int main(int argc, char** argv) {
     kphoto::CodecRegistry codecs;
     kphoto::FolderNavigator navigator;
     kphoto::ChromeSnapshot snap{};
-    kphoto::SettingsState settings_state;
-    settings_state.app = &app;
     settings_state.window = win.get();
-    kphoto::load_settings_config(settings_state);
 
     ktui::State<bool> show_top_bar{true};
     ktui::State<bool> show_bottom_bar{true};
@@ -422,6 +504,39 @@ int main(int argc, char** argv) {
             sync_chrome();
         }
     };
+    actions.on_flip_horizontal = [&]() {
+        canvas->flip(true);
+        win->request_redraw();
+    };
+    actions.on_flip_vertical = [&]() {
+        canvas->flip(false);
+        win->request_redraw();
+    };
+    actions.on_copy_image = [&]() {
+        copy_image_to_clipboard(canvas->image().get());
+    };
+    actions.on_delete_file = [&]() {
+        if (current_path.empty()) return;
+        if (!move_file_to_recycle_bin(current_path)) return;
+        const std::string next = navigator.remove_current();
+        if (!next.empty()) {
+            open_image_file(next, false);
+        } else {
+            current_path.clear();
+            canvas->set_image(nullptr);
+            set_anim_active(false);
+            snap.has_image = false;
+            snap.can_navigate = false;
+            snap.can_rotate = false;
+            snap.is_multipage = false;
+            snap.file_name = "KPhoto";
+            snap.dimensions_text.clear();
+            snap.index_text.clear();
+            snap.page_text.clear();
+            snap.zoom_text = "100%";
+            sync_chrome();
+        }
+    };
     auto close_info_dialog = [&]() {
         if (info_dialog_overlay_id != 0) {
             win->hide_overlay(info_dialog_overlay_id);
@@ -504,8 +619,12 @@ int main(int argc, char** argv) {
     top_bar->update(snap);
     bottom_bar->update(snap);
 
-    win->on_resize([&](ktui::Vec2) {
+    win->on_resize([&](ktui::Vec2 sz) {
         const bool fs = win->is_fullscreen();
+        if (!fs && sz.x >= 600.0f && sz.y >= 400.0f) {
+            settings_state.window_width = sz.x;
+            settings_state.window_height = sz.y;
+        }
         if (snap.is_fullscreen != fs) {
             snap.is_fullscreen = fs;
             win->set_show_titlebar(!fs);
@@ -561,6 +680,22 @@ int main(int argc, char** argv) {
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('r'), true}, [&]() {
         if (snap.can_rotate) { actions.on_rotate_right(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('h')}, [&]() {
+        if (!snap.in_settings && snap.can_rotate) { actions.on_flip_horizontal(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('v')}, [&]() {
+        if (!snap.in_settings && snap.can_rotate) { actions.on_flip_vertical(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKeyboardKey('c'), true}, [&]() {
+        if (!snap.in_settings && snap.can_rotate) { actions.on_copy_image(); return true; }
+        return false;
+    });
+    fm.register_shortcut({ktui::LogicalKey::del}, [&]() {
+        if (!snap.in_settings && snap.has_image) { actions.on_delete_file(); return true; }
         return false;
     });
     fm.register_shortcut({ktui::LogicalKeyboardKey('0')}, [&]() {
@@ -674,6 +809,7 @@ int main(int argc, char** argv) {
 
     win->show();
     const int rc = app.run();
+    kphoto::save_settings_config(settings_state);
 
     {
         std::lock_guard<std::mutex> lk(anim_mtx);

@@ -9,21 +9,8 @@ namespace {
 
 constexpr float kBarHeight = 44.0f;
 constexpr float kIconBtnSz = 32.0f;
-constexpr float kIconGlyphSz = 16.0f;
+constexpr float kIconGlyphSz = 17.0f;
 constexpr float kNativeCaptionReservedW = 138.0f; // 3 x 46px native KerneTile caption buttons
-
-// Small crisp 24x24 chevron-down & dimensions glyph
-constexpr const char* kPathChevronDown =
-    "M5.47 8.47a.75.75 0 0 1 1.06 0L12 13.94l5.47-5.47a.75.75 0 1 1 1.06 1.06l-6 6a.75.75 0 0 1-1.06 0l-6-6a.75.75 0 0 1 0-1.06Z";
-
-constexpr const char* kPathMoreDots =
-    "M6.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm7 0a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm7 0a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z";
-
-constexpr const char* kPathDimensions =
-    "M4.75 4A1.75 1.75 0 0 0 3 5.75v12.5C3 19.216 3.784 20 4.75 20h14.5A1.75 1.75 0 0 0 21 18.25V5.75A1.75 1.75 0 0 0 19.25 4H4.75Zm-.25 1.75a.25.25 0 0 1 .25-.25h14.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25H4.75a.25.25 0 0 1-.25-.25V5.75Zm3 2.5a.75.75 0 0 0 0 1.5h2.75a.75.75 0 0 0 0-1.5H7.5Zm6.25 6a.75.75 0 0 0 0 1.5h2.75a.75.75 0 0 0 0-1.5h-2.75Z";
-
-constexpr const char* kPathActualSize =
-    "M4.75 5A1.75 1.75 0 0 0 3 6.75v10.5C3 18.216 3.784 19 4.75 19h14.5A1.75 1.75 0 0 0 21 17.25V6.75A1.75 1.75 0 0 0 19.25 5H4.75Zm-.25 1.75a.25.25 0 0 1 .25-.25h14.5a.25.25 0 0 1 .25.25v10.5a.25.25 0 0 1-.25.25H4.75a.25.25 0 0 1-.25-.25V6.75ZM8.5 9.25a.75.75 0 0 0-1.5 0v5.5a.75.75 0 0 0 1.5 0v-5.5Zm4.25 1a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm0 3.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm3.75-4.5a.75.75 0 0 0-1.5 0v5.5a.75.75 0 0 0 1.5 0v-5.5Z";
 
 enum TopBtnId {
     kTopOpen = 1,
@@ -112,31 +99,28 @@ void RenderPhotoTopBar::rebuild_layout() {
     const float y = std::round((kBarHeight - kIconBtnSz) * 0.5f);
     float x = 10.0f;
 
-    // 1. Primary elevated pill button: [Open icon] 打开 (matches Win11 Photos "编辑" pill)
-    const ktui::Vec2 open_ts = ktui::TextMeasure::measure("打开", 13.0f);
-    const float open_w = std::round(12.0f + kIconGlyphSz + 7.0f + open_ts.x + 12.0f);
-    m_btns.push_back(Btn{
-        ktui::Rect::from_xywh(x, y, open_w, kIconBtnSz),
-        "打开", icons::kPathOpen, true, false, kTopOpen
-    });
-    x += open_w + 8.0f;
-
-    // 2. Clean borderless icon-only buttons
+    // Pure icon-only buttons (zero button text)
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
-        "", icons::kPathRotateRight, false, !m_snap.can_rotate, kTopRotateRight
+        "", icons::kSvgOpen, true, false, kTopOpen
+    });
+    x += kIconBtnSz + 6.0f;
+
+    m_btns.push_back(Btn{
+        ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
+        "", icons::kSvgRotateRight, false, !m_snap.can_rotate, kTopRotateRight
     });
     x += kIconBtnSz + 4.0f;
 
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
-        "", icons::kPathRotateLeft, false, !m_snap.can_rotate, kTopRotateLeft
+        "", icons::kSvgRotateLeft, false, !m_snap.can_rotate, kTopRotateLeft
     });
     x += kIconBtnSz + 4.0f;
 
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(x, y, kIconBtnSz, kIconBtnSz),
-        "", kPathMoreDots, false, false, kTopMore
+        "", icons::kSvgMore, false, false, kTopMore
     });
 }
 
@@ -200,23 +184,12 @@ void RenderPhotoTopBar::paint(ktui::PaintContext& ctx) {
         }
 
         const ktui::Color fg = b.disabled ? fg_dis : fg_norm;
-        if (b.primary_pill && !b.label.empty()) {
-            const ktui::Rect ir = ktui::Rect::from_xywh(
-                std::round(b.rect.min_x + 11.0f),
-                std::round(b.rect.min_y + (b.rect.height() - kIconGlyphSz) * 0.5f),
-                kIconGlyphSz, kIconGlyphSz);
-            if (b.svg) ktui::SvgEngine::draw_svg_path(ctx, b.svg, 24.0f, 24.0f, ir, fg);
-            const ktui::Vec2 ts = ktui::TextMeasure::measure(b.label, 13.0f);
-            ctx.draw_text(b.label,
-                          ktui::PointF{std::round(ir.max_x + 7.0f),
-                                       std::round(b.rect.min_y + (b.rect.height() - ts.y) * 0.5f)},
-                          13.0f, fg);
-        } else if (b.svg) {
+        if (b.svg) {
             const ktui::Rect ir = ktui::Rect::from_xywh(
                 std::round(b.rect.min_x + (b.rect.width() - kIconGlyphSz) * 0.5f),
                 std::round(b.rect.min_y + (b.rect.height() - kIconGlyphSz) * 0.5f),
                 kIconGlyphSz, kIconGlyphSz);
-            ktui::SvgEngine::draw_svg_path(ctx, b.svg, 24.0f, 24.0f, ir, fg);
+            ktui::SvgEngine::draw_svg_xml(ctx, b.svg, ir, fg);
         }
     }
 
@@ -281,7 +254,7 @@ void RenderPhotoTopBar::open_more_menu(const ktui::Rect& anchor_rect) {
         .disabled(no_img)
         .on_click([cb = m_actions.on_zoom_fit]() { if (cb) cb(); }));
     items.push_back(ktui::MenuFlyoutItem("100% 实际大小")
-        .svg(kPathActualSize)
+        .svg(icons::kPathActualSize)
         .shortcut("1")
         .disabled(no_img)
         .on_click([cb = m_actions.on_zoom_set_percent]() { if (cb) cb(100.0f); }));
@@ -394,13 +367,13 @@ void RenderPhotoBottomBar::rebuild_layout() {
     float lx = 12.0f;
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(lx, y, kIconBtnSz, kIconBtnSz),
-        "", icons::kPathPrev, false, false, false, false, !m_snap.can_navigate, kBotPrev
+        "", icons::kSvgPrev, false, false, false, false, !m_snap.can_navigate, kBotPrev
     });
     lx += kIconBtnSz + 2.0f;
 
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(lx, y, kIconBtnSz, kIconBtnSz),
-        "", icons::kPathNext, false, false, false, false, !m_snap.can_navigate, kBotNext
+        "", icons::kSvgNext, false, false, false, false, !m_snap.can_navigate, kBotNext
     });
     lx += kIconBtnSz + 10.0f;
     m_dims_x = lx;
@@ -411,11 +384,11 @@ void RenderPhotoBottomBar::rebuild_layout() {
     if (cx0 > m_dims_x + 110.0f) {
         m_btns.push_back(Btn{
             ktui::Rect::from_xywh(cx0, y, kIconBtnSz, kIconBtnSz),
-            "", icons::kPathInfo, false, false, true, m_snap.info_open, false, kBotInfo
+            "", icons::kSvgInfo, false, false, true, m_snap.info_open, false, kBotInfo
         });
         m_btns.push_back(Btn{
             ktui::Rect::from_xywh(cx0 + kIconBtnSz + 6.0f, y, kIconBtnSz, kIconBtnSz),
-            "", icons::kPathZoomFit, false, false, false, false, !m_snap.has_image, kBotFit
+            "", icons::kSvgZoomFit, false, false, false, false, !m_snap.has_image, kBotFit
         });
     }
 
@@ -424,7 +397,8 @@ void RenderPhotoBottomBar::rebuild_layout() {
     rx -= kIconBtnSz;
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
-        "", icons::kPathFullscreen, false, false, true, m_snap.is_fullscreen, false, kBotFullscreen
+        "", m_snap.is_fullscreen ? icons::kSvgExitFullscreen : icons::kSvgFullscreen,
+        false, false, true, m_snap.is_fullscreen, false, kBotFullscreen
     });
     rx -= 8.0f;
 
@@ -441,7 +415,7 @@ void RenderPhotoBottomBar::rebuild_layout() {
     rx -= kIconBtnSz;
     m_btns.push_back(Btn{
         ktui::Rect::from_xywh(rx, y, kIconBtnSz, kIconBtnSz),
-        "", kPathActualSize, false, false, false, false, !m_snap.has_image, kBotActual
+        "", icons::kSvgActualSize, false, false, false, false, !m_snap.has_image, kBotActual
     });
 }
 
@@ -488,11 +462,11 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
     // Left dimensions readout (e.g. [icon] 800 × 450)
     if (!m_snap.dimensions_text.empty()) {
         const ktui::Rect dr = ktui::Rect::from_xywh(
-            m_dims_x, std::round((sz.y - 14.0f) * 0.5f), 14.0f, 14.0f);
-        ktui::SvgEngine::draw_svg_path(ctx, kPathDimensions, 24.0f, 24.0f, dr, fg_muted);
+            m_dims_x, std::round((sz.y - 15.0f) * 0.5f), 15.0f, 15.0f);
+        ktui::SvgEngine::draw_svg_xml(ctx, icons::kSvgDimensions, dr, fg_muted);
         const ktui::Vec2 ds = ktui::TextMeasure::measure(m_snap.dimensions_text, 12.0f);
         ctx.draw_text(m_snap.dimensions_text,
-                      ktui::PointF{m_dims_x + 20.0f, std::round((sz.y - ds.y) * 0.5f)},
+                      ktui::PointF{m_dims_x + 21.0f, std::round((sz.y - ds.y) * 0.5f)},
                       12.0f, fg_muted);
     }
 
@@ -523,14 +497,14 @@ void RenderPhotoBottomBar::paint(ktui::PaintContext& ctx) {
                     std::round(b.rect.max_x - 18.0f),
                     std::round(b.rect.min_y + (b.rect.height() - 12.0f) * 0.5f),
                     12.0f, 12.0f);
-                ktui::SvgEngine::draw_svg_path(ctx, kPathChevronDown, 24.0f, 24.0f, cr, b.disabled ? fg_dis : fg_muted);
+                ktui::SvgEngine::draw_svg_xml(ctx, icons::kSvgChevronDown, cr, b.disabled ? fg_dis : fg_muted);
             }
         } else if (b.svg) {
             const ktui::Rect ir = ktui::Rect::from_xywh(
                 std::round(b.rect.min_x + (b.rect.width() - kIconGlyphSz) * 0.5f),
                 std::round(b.rect.min_y + (b.rect.height() - kIconGlyphSz) * 0.5f),
                 kIconGlyphSz, kIconGlyphSz);
-            ktui::SvgEngine::draw_svg_path(ctx, b.svg, 24.0f, 24.0f, ir, fg);
+            ktui::SvgEngine::draw_svg_xml(ctx, b.svg, ir, fg);
         }
     }
 }

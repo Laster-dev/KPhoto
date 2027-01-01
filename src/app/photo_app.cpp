@@ -42,7 +42,12 @@ void PhotoApp::update_filmstrip_visibility() {
     const bool enabled = m_settings.show_filmstrip.get();
     m_snap.filmstrip_open = enabled;
     const bool visible = enabled && !m_snap.in_settings && !m_snap.is_fullscreen && m_navigator.count() > 1;
-    m_show_filmstrip_bar.set(visible);
+    const auto orient = (m_settings.filmstrip_position_idx.get() == 1)
+        ? FilmstripOrientation::Vertical
+        : FilmstripOrientation::Horizontal;
+    if (m_viewer_split) {
+        m_viewer_split->set_filmstrip_layout(visible, orient);
+    }
 }
 
 void PhotoApp::set_anim_active(bool active) {
@@ -698,17 +703,14 @@ void PhotoApp::build_window_content() {
         std::make_shared<SharedNodeWidget<RenderPhotoTopBar>>(m_top_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_top_bar);
 
-    ktui::WidgetPtr canvas_w = std::make_shared<PhotoCanvasWidget>(m_canvas);
-    ktui::WidgetPtr filmstrip_w = ktui::Visibility {
-        std::make_shared<SharedNodeWidget<RenderPhotoFilmstrip>>(m_filmstrip)
-    }.visible(false).bind(&ktui::RenderVisibility::set_visible, m_show_filmstrip_bar);
+    ktui::WidgetPtr split_w = std::make_shared<SharedNodeWidget<RenderViewerSplit>>(m_viewer_split);
 
     ktui::WidgetPtr bottom_bar_w = ktui::Visibility {
         std::make_shared<SharedNodeWidget<RenderPhotoBottomBar>>(m_bottom_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_bottom_bar);
 
     ktui::WidgetPtr viewer_page = ktui::Visibility {
-        std::move(canvas_w)
+        std::move(split_w)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_viewer);
 
     ktui::WidgetPtr settings_page = ktui::Visibility {
@@ -725,7 +727,6 @@ void PhotoApp::build_window_content() {
                 }
                 .fit(ktui::StackFit::Expand)
             },
-            std::move(filmstrip_w),
             std::move(bottom_bar_w)
         }
         .align_items(ktui::AlignItems::Stretch)
@@ -826,6 +827,7 @@ int PhotoApp::run(int argc, char** argv) {
 
     m_canvas = std::make_shared<RenderPhotoCanvas>();
     m_filmstrip = std::make_shared<RenderPhotoFilmstrip>(&m_codecs);
+    m_viewer_split = std::make_shared<RenderViewerSplit>(m_canvas, m_filmstrip);
     m_snap.recent_files = m_settings.recent_files;
     m_snap.filmstrip_open = m_settings.show_filmstrip.get();
 

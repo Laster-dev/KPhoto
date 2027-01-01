@@ -15,13 +15,22 @@
 
 namespace kphoto {
 
-// Async horizontally scrollable thumbnail filmstrip rendered above the bottom bar
+enum class FilmstripOrientation : int {
+    Horizontal = 0, // Bottom bar (left-to-right)
+    Vertical = 1,   // Left sidebar (top-to-bottom)
+};
+
+// Async scrollable thumbnail filmstrip supporting both horizontal (bottom) and vertical (left) layouts
 class RenderPhotoFilmstrip final : public ktui::RenderBox {
 public:
+    static constexpr float kStripThickness = 72.0f;
+
     explicit RenderPhotoFilmstrip(const CodecRegistry* codecs);
     ~RenderPhotoFilmstrip() override;
 
     void set_on_select_index(std::function<void(int)> cb) { m_on_select_index = std::move(cb); }
+    void set_orientation(FilmstripOrientation orient);
+    [[nodiscard]] FilmstripOrientation orientation() const noexcept { return m_orientation; }
 
     // Updates the directory file list and active index (resets queue when list changes)
     void set_items(const std::vector<std::string>& files, int current_index);
@@ -51,10 +60,14 @@ private:
     static std::shared_ptr<ktui::ImageBuffer> build_square_thumbnail(const ktui::ImageBuffer& src,
                                                                      uint32_t target_dim);
 
-    float content_width() const noexcept;
-    float max_scroll_x() const noexcept;
-    float item_origin_x(int index) const noexcept;
-    int hit_test_item(ktui::PointF p) const noexcept;
+    [[nodiscard]] bool is_vertical() const noexcept {
+        return m_orientation == FilmstripOrientation::Vertical;
+    }
+    [[nodiscard]] float viewport_extent() const noexcept;
+    [[nodiscard]] float content_extent() const noexcept;
+    [[nodiscard]] float max_scroll() const noexcept;
+    [[nodiscard]] float item_origin(int index) const noexcept;
+    [[nodiscard]] int hit_test_item(ktui::PointF p) const noexcept;
     void clamp_scroll() noexcept;
     void ensure_index_visible(int index) noexcept;
     void request_visible_thumbnails();
@@ -62,13 +75,14 @@ private:
 
     const CodecRegistry* m_codecs{nullptr};
     std::function<void(int)> m_on_select_index;
+    FilmstripOrientation m_orientation{FilmstripOrientation::Horizontal};
 
     std::vector<std::string> m_files;
     int m_current_index{-1};
     int m_hovered_index{-1};
     int m_pressed_index{-1};
 
-    float m_scroll_x{0.0f};
+    float m_scroll{0.0f};
     bool m_dragging{false};
     bool m_drag_moved{false};
     ktui::PointF m_drag_start{};
@@ -83,6 +97,29 @@ private:
     std::vector<ThumbEntry> m_cache;
     std::vector<std::string> m_pending_paths;
     std::thread m_worker;
+};
+
+// Lightweight container that arranges [canvas] and [filmstrip] either vertically (bottom strip)
+// or horizontally (left strip) without rebuilding or reparenting the widget tree.
+class RenderViewerSplit final : public ktui::RenderBox {
+public:
+    RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
+                      std::shared_ptr<RenderPhotoFilmstrip> filmstrip);
+    ~RenderViewerSplit() override;
+
+    void set_filmstrip_layout(bool visible, FilmstripOrientation orient);
+
+    void perform_layout() override;
+    void paint(ktui::PaintContext& ctx) override;
+    ktui::InputMessageResult handle_input_message(const ktui::InputMessage&) override {
+        return ktui::InputMessageResult::Ignored;
+    }
+
+private:
+    std::shared_ptr<ktui::RenderBox> m_canvas;
+    std::shared_ptr<RenderPhotoFilmstrip> m_filmstrip;
+    bool m_show_filmstrip{false};
+    FilmstripOrientation m_orientation{FilmstripOrientation::Horizontal};
 };
 
 } // namespace kphoto

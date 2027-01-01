@@ -67,7 +67,6 @@ private:
     ChromeSnapshot m_snap{};
 
     ktui::State<bool> m_show_top_bar{true};
-    ktui::State<bool> m_show_filmstrip_bar{false};
     ktui::State<bool> m_show_bottom_bar{true};
     ktui::State<bool> m_show_viewer{true};
     ktui::State<bool> m_in_settings_state{false};
@@ -75,6 +74,7 @@ private:
 
     std::shared_ptr<RenderPhotoCanvas> m_canvas;
     std::shared_ptr<RenderPhotoFilmstrip> m_filmstrip;
+    std::shared_ptr<RenderViewerSplit> m_viewer_split;
     std::shared_ptr<RenderPhotoTopBar> m_top_bar;
     std::shared_ptr<RenderPhotoBottomBar> m_bottom_bar;
     std::unique_ptr<AsyncImageLoader> m_loader;

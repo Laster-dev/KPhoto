@@ -327,9 +327,20 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
             }));
 
         cards.push_back(make_toggle_card(
-            "显示底部缩略图胶片条", "多图浏览时在底部工具栏上方显示可横向滚动的缩略图条（快捷键 T 随时切换）",
+            "显示缩略图胶片条", "多图浏览时显示可滚动的缩略图条（快捷键 T 随时切换）",
             state.show_filmstrip,
             [&state](bool) {
+                if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
+            }));
+
+        cards.push_back(make_combo_card(
+            "缩略图胶片条位置", "选择将缩略图胶片条横向停靠在底部，或竖向停靠在左侧",
+            {
+                ktui::ComboBoxItem("底部（横向）"),
+                ktui::ComboBoxItem("左侧（竖向）")
+            },
+            state.filmstrip_position_idx,
+            [&state](int) {
                 if (state.on_viewer_settings_changed) state.on_viewer_settings_changed();
             }));
 

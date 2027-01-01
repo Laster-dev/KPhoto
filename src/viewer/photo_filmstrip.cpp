@@ -8,11 +8,10 @@ namespace kphoto {
 
 namespace {
 
-constexpr float kStripHeight = 72.0f;
 constexpr float kThumbSize = 56.0f;
 constexpr float kThumbGap = 6.0f;
-constexpr float kPadX = 12.0f;
-constexpr float kPadY = 8.0f;
+constexpr float kMainPad = 12.0f;
+constexpr float kCrossPad = 8.0f;
 constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
 constexpr size_t kMaxCachedThumbs = 96;
 
@@ -55,6 +54,18 @@ void RenderPhotoFilmstrip::shutdown() {
     if (m_worker.joinable()) {
         m_worker.join();
     }
+}
+
+void RenderPhotoFilmstrip::set_orientation(FilmstripOrientation orient) {
+    if (m_orientation == orient) return;
+    m_orientation = orient;
+    m_scroll = 0.0f;
+    m_hovered_index = -1;
+    m_pressed_index = -1;
+    m_dragging = false;
+    m_drag_moved = false;
+    mark_needs_layout();
+    mark_needs_paint();
 }
 
 std::shared_ptr<ktui::ImageBuffer> RenderPhotoFilmstrip::build_square_thumbnail(
@@ -119,7 +130,7 @@ void RenderPhotoFilmstrip::set_items(const std::vector<std::string>& files, int 
     m_hovered_index = -1;
     m_pressed_index = -1;
     if (!same_list) {
-        m_scroll_x = 0.0f;
+        m_scroll = 0.0f;
         {
             std::lock_guard<std::mutex> lk(m_mtx);
             ++m_generation;
@@ -176,64 +187,71 @@ void RenderPhotoFilmstrip::seed_thumbnail(const std::string& path, const ktui::I
     mark_needs_paint();
 }
 
-float RenderPhotoFilmstrip::content_width() const noexcept {
+float RenderPhotoFilmstrip::viewport_extent() const noexcept {
+    return is_vertical() ? size().y : size().x;
+}
+
+float RenderPhotoFilmstrip::content_extent() const noexcept {
     if (m_files.empty()) return 0.0f;
     const float n = static_cast<float>(m_files.size());
-    return kPadX * 2.0f + n * kThumbSize + std::max(0.0f, n - 1.0f) * kThumbGap;
+    return kMainPad * 2.0f + n * kThumbSize + std::max(0.0f, n - 1.0f) * kThumbGap;
 }
 
-float RenderPhotoFilmstrip::max_scroll_x() const noexcept {
-    return std::max(0.0f, content_width() - size().x);
+float RenderPhotoFilmstrip::max_scroll() const noexcept {
+    return std::max(0.0f, content_extent() - viewport_extent());
 }
 
-float RenderPhotoFilmstrip::item_origin_x(int index) const noexcept {
-    const float cw = content_width();
-    const float vw = size().x;
-    const float base_x = (cw < vw) ? std::round((vw - cw) * 0.5f) : -m_scroll_x;
-    return base_x + kPadX + static_cast<float>(index) * (kThumbSize + kThumbGap);
+float RenderPhotoFilmstrip::item_origin(int index) const noexcept {
+    const float ce = content_extent();
+    const float ve = viewport_extent();
+    const float base = (!is_vertical() && ce < ve) ? std::round((ve - ce) * 0.5f) : -m_scroll;
+    return base + kMainPad + static_cast<float>(index) * (kThumbSize + kThumbGap);
 }
 
 void RenderPhotoFilmstrip::clamp_scroll() noexcept {
-    m_scroll_x = std::clamp(m_scroll_x, 0.0f, max_scroll_x());
+    m_scroll = std::clamp(m_scroll, 0.0f, max_scroll());
 }
 
 void RenderPhotoFilmstrip::ensure_index_visible(int index) noexcept {
     if (index < 0 || index >= static_cast<int>(m_files.size())) return;
-    const float vw = size().x;
-    if (vw <= 1.0f) return;
-    const float cw = content_width();
-    if (cw <= vw) {
-        m_scroll_x = 0.0f;
+    const float ve = viewport_extent();
+    if (ve <= 1.0f) return;
+    if (content_extent() <= ve) {
+        m_scroll = 0.0f;
         return;
     }
-    const float item_center = kPadX + static_cast<float>(index) * (kThumbSize + kThumbGap) + kThumbSize * 0.5f;
-    const float target_scroll = item_center - vw * 0.5f;
-    m_scroll_x = std::clamp(target_scroll, 0.0f, max_scroll_x());
+    const float item_center = kMainPad + static_cast<float>(index) * (kThumbSize + kThumbGap) + kThumbSize * 0.5f;
+    m_scroll = std::clamp(item_center - ve * 0.5f, 0.0f, max_scroll());
 }
 
 int RenderPhotoFilmstrip::hit_test_item(ktui::PointF p) const noexcept {
-    if (p.y < kPadY || p.y > kPadY + kThumbSize || m_files.empty()) return -1;
+    if (m_files.empty()) return -1;
+    const float cross = is_vertical() ? p.x : p.y;
+    const float main = is_vertical() ? p.y : p.x;
+    if (cross < kCrossPad || cross > kCrossPad + kThumbSize) return -1;
+
+    const float ve = viewport_extent();
     const int n = static_cast<int>(m_files.size());
     for (int i = 0; i < n; ++i) {
-        const float x = item_origin_x(i);
-        if (x + kThumbSize < 0.0f) continue;
-        if (x > size().x) break;
-        if (p.x >= x && p.x <= x + kThumbSize) return i;
+        const float pos = item_origin(i);
+        if (pos + kThumbSize < 0.0f) continue;
+        if (pos > ve) break;
+        if (main >= pos && main <= pos + kThumbSize) return i;
     }
     return -1;
 }
 
 void RenderPhotoFilmstrip::request_visible_thumbnails() {
     if (m_files.empty()) return;
-    const float vw = std::max(size().x, 800.0f);
+    const float ve = std::max(viewport_extent(), 600.0f);
     const int n = static_cast<int>(m_files.size());
 
     // Collect visible + 4-item buffer on each side, prioritized around current_index
     std::vector<int> candidates;
     for (int i = 0; i < n; ++i) {
-        const float x = item_origin_x(i);
-        if (x + kThumbSize >= -4.0f * (kThumbSize + kThumbGap) &&
-            x <= vw + 4.0f * (kThumbSize + kThumbGap)) {
+        const float pos = item_origin(i);
+        if (pos + kThumbSize >= -4.0f * (kThumbSize + kThumbGap) &&
+            pos <= ve + 4.0f * (kThumbSize + kThumbGap)) {
             candidates.push_back(i);
         }
     }
@@ -321,8 +339,15 @@ void RenderPhotoFilmstrip::worker_loop() {
 
 void RenderPhotoFilmstrip::perform_layout() {
     const auto c = constraints();
-    const float w = std::isfinite(c.max_width) ? c.max_width : 800.0f;
-    set_size({std::max(1.0f, w), kStripHeight});
+    if (is_vertical()) {
+        const float h = std::isfinite(c.max_height) ? c.max_height : 480.0f;
+        const float w = std::clamp(kStripThickness, c.min_width, std::isfinite(c.max_width) ? c.max_width : kStripThickness);
+        set_size({std::max(0.0f, w), std::max(0.0f, h)});
+    } else {
+        const float w = std::isfinite(c.max_width) ? c.max_width : 800.0f;
+        const float h = std::clamp(kStripThickness, c.min_height, std::isfinite(c.max_height) ? c.max_height : kStripThickness);
+        set_size({std::max(0.0f, w), std::max(0.0f, h)});
+    }
     clamp_scroll();
     ensure_index_visible(m_current_index);
     request_visible_thumbnails();
@@ -331,16 +356,21 @@ void RenderPhotoFilmstrip::perform_layout() {
 void RenderPhotoFilmstrip::paint(ktui::PaintContext& ctx) {
     const auto& theme = ktui::ThemeContext::current();
     const ktui::Vec2 sz = size();
+    if (sz.x <= 1.0f || sz.y <= 1.0f) return;
 
-    // Subtle frosted strip background + top hairline
+    // Subtle frosted strip background + hairline separator
     const ktui::Color strip_bg = theme.is_dark
         ? ktui::Color{0.07f, 0.075f, 0.09f, 0.30f}
         : ktui::Color{1.0f, 1.0f, 1.0f, 0.40f};
-    const ktui::Color top_line = theme.is_dark
+    const ktui::Color sep_line = theme.is_dark
         ? ktui::Color{1.0f, 1.0f, 1.0f, 0.06f}
         : ktui::Color{0.0f, 0.0f, 0.0f, 0.06f};
     ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), strip_bg, 0.0f, 0.0f);
-    ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, 1.0f), top_line, 0.0f, 0.0f);
+    if (is_vertical()) {
+        ctx.draw_rect(ktui::Rect::from_xywh(sz.x - 1.0f, 0.0f, 1.0f, sz.y), sep_line, 0.0f, 0.0f);
+    } else {
+        ctx.draw_rect(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, 1.0f), sep_line, 0.0f, 0.0f);
+    }
 
     if (m_files.empty()) return;
 
@@ -354,14 +384,17 @@ void RenderPhotoFilmstrip::paint(ktui::PaintContext& ctx) {
 
     ctx.push_clip(ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y), 0.0f);
 
+    const float ve = viewport_extent();
     const int n = static_cast<int>(m_files.size());
     std::lock_guard<std::mutex> lk(m_mtx);
     for (int i = 0; i < n; ++i) {
-        const float x = std::round(item_origin_x(i));
-        if (x + kThumbSize < 0.0f) continue;
-        if (x > sz.x) break;
+        const float pos = std::round(item_origin(i));
+        if (pos + kThumbSize < 0.0f) continue;
+        if (pos > ve) break;
 
-        const ktui::Rect r = ktui::Rect::from_xywh(x, kPadY, kThumbSize, kThumbSize);
+        const ktui::Rect r = is_vertical()
+            ? ktui::Rect::from_xywh(kCrossPad, pos, kThumbSize, kThumbSize)
+            : ktui::Rect::from_xywh(pos, kCrossPad, kThumbSize, kThumbSize);
         const bool selected = (i == m_current_index);
         const bool hovered = (i == m_hovered_index);
 
@@ -417,9 +450,11 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
     }
 
     if (ev.kind_tag == ktui::PointerEventKind::Scroll) {
-        const float delta = (std::abs(ev.delta.x) > 1e-4f) ? ev.delta.x : ev.delta.y;
-        if (std::abs(delta) > 1e-4f && max_scroll_x() > 0.0f) {
-            m_scroll_x += delta * 2.0f;
+        const float delta = is_vertical()
+            ? ev.delta.y
+            : ((std::abs(ev.delta.x) > 1e-4f) ? ev.delta.x : ev.delta.y);
+        if (std::abs(delta) > 1e-4f && max_scroll() > 0.0f) {
+            m_scroll += delta * 2.0f;
             clamp_scroll();
             request_visible_thumbnails();
             mark_needs_paint();
@@ -432,19 +467,21 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
         m_dragging = true;
         m_drag_moved = false;
         m_drag_start = ev.local_position;
-        m_drag_start_scroll = m_scroll_x;
+        m_drag_start_scroll = m_scroll;
         m_pressed_index = hit_test_item(ev.local_position);
         return ktui::InputMessageResult::Handled;
     }
 
     if (ev.kind_tag == ktui::PointerEventKind::Move) {
         if (m_dragging) {
-            const float dx = ev.local_position.x - m_drag_start.x;
-            if (std::abs(dx) > 4.0f) {
+            const float d = is_vertical()
+                ? (ev.local_position.y - m_drag_start.y)
+                : (ev.local_position.x - m_drag_start.x);
+            if (std::abs(d) > 4.0f) {
                 m_drag_moved = true;
             }
-            if (m_drag_moved && max_scroll_x() > 0.0f) {
-                m_scroll_x = m_drag_start_scroll - dx;
+            if (m_drag_moved && max_scroll() > 0.0f) {
+                m_scroll = m_drag_start_scroll - d;
                 clamp_scroll();
                 request_visible_thumbnails();
                 mark_needs_paint();
@@ -477,6 +514,82 @@ ktui::InputMessageResult RenderPhotoFilmstrip::handle_input_message(const ktui::
     }
 
     return ktui::InputMessageResult::Ignored;
+}
+
+// ==================== RenderViewerSplit ====================
+
+RenderViewerSplit::RenderViewerSplit(std::shared_ptr<ktui::RenderBox> canvas,
+                                     std::shared_ptr<RenderPhotoFilmstrip> filmstrip)
+    : m_canvas(std::move(canvas)), m_filmstrip(std::move(filmstrip)) {
+    if (m_canvas) append_child(m_canvas.get());
+    if (m_filmstrip) append_child(m_filmstrip.get());
+}
+
+RenderViewerSplit::~RenderViewerSplit() {
+    if (m_canvas && m_canvas->parent() == this) remove_child(m_canvas.get());
+    if (m_filmstrip && m_filmstrip->parent() == this) remove_child(m_filmstrip.get());
+}
+
+void RenderViewerSplit::set_filmstrip_layout(bool visible, FilmstripOrientation orient) {
+    if (m_show_filmstrip == visible && m_orientation == orient) return;
+    m_show_filmstrip = visible;
+    m_orientation = orient;
+    if (m_filmstrip) {
+        m_filmstrip->set_orientation(orient);
+    }
+    mark_needs_layout();
+    mark_needs_paint();
+}
+
+void RenderViewerSplit::perform_layout() {
+    const auto c = constraints();
+    const float w = std::max(1.0f, std::isfinite(c.max_width) ? c.max_width : 800.0f);
+    const float h = std::max(1.0f, std::isfinite(c.max_height) ? c.max_height : 600.0f);
+    set_size({w, h});
+
+    if (!m_show_filmstrip || !m_filmstrip) {
+        if (m_filmstrip) {
+            m_filmstrip->layout(ktui::BoxConstraints{0.0f, 0.0f, 0.0f, 0.0f});
+            m_filmstrip->set_offset({0.0f, 0.0f});
+        }
+        if (m_canvas) {
+            m_canvas->layout(ktui::BoxConstraints{w, w, h, h});
+            m_canvas->set_offset({0.0f, 0.0f});
+        }
+        return;
+    }
+
+    const float strip = RenderPhotoFilmstrip::kStripThickness;
+    if (m_orientation == FilmstripOrientation::Vertical) {
+        const float sw = std::min(strip, std::max(0.0f, w - 120.0f));
+        const float cw = std::max(1.0f, w - sw);
+        m_filmstrip->layout(ktui::BoxConstraints{sw, sw, h, h});
+        m_filmstrip->set_offset({0.0f, 0.0f});
+        if (m_canvas) {
+            m_canvas->layout(ktui::BoxConstraints{cw, cw, h, h});
+            m_canvas->set_offset({sw, 0.0f});
+        }
+    } else {
+        const float sh = std::min(strip, std::max(0.0f, h - 120.0f));
+        const float ch = std::max(1.0f, h - sh);
+        if (m_canvas) {
+            m_canvas->layout(ktui::BoxConstraints{w, w, ch, ch});
+            m_canvas->set_offset({0.0f, 0.0f});
+        }
+        m_filmstrip->layout(ktui::BoxConstraints{w, w, sh, sh});
+        m_filmstrip->set_offset({0.0f, ch});
+    }
+}
+
+void RenderViewerSplit::paint(ktui::PaintContext& ctx) {
+    if (m_canvas) {
+        ktui::PaintContext::OffsetScope scope(ctx, m_canvas->offset());
+        m_canvas->paint(ctx);
+    }
+    if (m_show_filmstrip && m_filmstrip) {
+        ktui::PaintContext::OffsetScope scope(ctx, m_filmstrip->offset());
+        m_filmstrip->paint(ctx);
+    }
 }
 
 } // namespace kphoto

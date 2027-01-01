@@ -854,22 +854,28 @@ void test_fast_gif_codec(const kphoto::CodecRegistry& codecs) {
               "GifCodec frame 0 pixel is red");
     }
 
-    // 2. Full animated decode
+    // 2. Streaming animated decode (single canvas + on-demand seek_frame)
     auto full = codecs.decode_memory(data, "anim.gif");
-    CHECK(full.ok() && full.is_animated() && full.frame_count() == 2,
-          "GifCodec decoded 2 animated frames");
-    if (full.ok() && full.frame_count() == 2) {
-        const auto& fr1 = full.buffer->frames[1];
-        CHECK(full.buffer->frames[0].delay_ms == 50 && fr1.delay_ms == 80,
-              "GifCodec preserved per-frame delays");
+    CHECK(full.ok() && full.is_animated() && full.frame_count() == 2 && full.anim_stream != nullptr,
+          "GifCodec opened 2-frame streaming GIF with single canvas");
+    if (full.ok() && full.anim_stream && full.frame_count() == 2) {
+        CHECK(full.anim_stream->current_delay_ms() == 50, "GifCodec frame 0 delay == 50ms");
+        CHECK(full.buffer->pixels[0] == 255 && full.buffer->pixels[1] == 0 && full.buffer->pixels[2] == 0,
+              "GifCodec frame 0 pixel is red");
+        CHECK(full.anim_stream->seek_frame(1, full.buffer->pixels), "GifCodec seek_frame(1) succeeded");
+        CHECK(full.anim_stream->current_delay_ms() == 80, "GifCodec frame 1 delay == 80ms");
         // Pixel (0,0) had transparent index 0 -> keeps red from frame 0
-        CHECK(fr1.pixels[0] == 255 && fr1.pixels[1] == 0 && fr1.pixels[2] == 0,
+        CHECK(full.buffer->pixels[0] == 255 && full.buffer->pixels[1] == 0 && full.buffer->pixels[2] == 0,
               "GifCodec frame 1 transparent pixel preserves previous canvas");
         // Pixel (1,0) had index 1 -> updated to green
-        CHECK(fr1.pixels[4] == 0 && fr1.pixels[5] == 255 && fr1.pixels[6] == 0,
+        CHECK(full.buffer->pixels[4] == 0 && full.buffer->pixels[5] == 255 && full.buffer->pixels[6] == 0,
               "GifCodec frame 1 opaque pixel updated to green");
+        // Seek back to frame 0
+        CHECK(full.anim_stream->seek_frame(0, full.buffer->pixels), "GifCodec seek_frame(0) wrap-around succeeded");
+        CHECK(full.buffer->pixels[4] == 255 && full.buffer->pixels[5] == 0 && full.buffer->pixels[6] == 0,
+              "GifCodec frame 0 restored cleanly after wrap-around");
     }
-    std::printf("[PASS] KPhoto-GIF fast first-frame & multi-frame LZW compositing\n");
+    std::printf("[PASS] KPhoto-GIF single-canvas streaming LZW decoder\n");
 }
 
 } // namespace

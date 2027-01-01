@@ -54,7 +54,6 @@ private:
     void set_settings_page(bool open);
 
     void on_image_decoded(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> decoded);
-    void on_animation_ready(uint64_t gen, const std::string& loaded_path, std::shared_ptr<DecodedImage> full_decoded);
     void on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned);
 
     void set_anim_active(bool active);

@@ -48,6 +48,9 @@ public:
     // Updates active index reactively via ktui::State (no widget rebuild needed)
     void set_current_index(int current_index);
 
+    // Enable/disable lazy background thumbnail decoding (off while AutoHide is collapsed or Hidden)
+    void set_decoding_enabled(bool enabled);
+
     // Fast-path: seed a thumbnail directly from an already-decoded main image buffer
     void seed_thumbnail(const std::string& path, const ktui::ImageBuffer& src);
 
@@ -74,6 +77,7 @@ private:
 
     std::vector<std::string> m_files;
     ktui::State<int> m_selected_idx{-1};
+    bool m_decoding_enabled{false};
     std::vector<std::shared_ptr<ktui::State<std::shared_ptr<ktui::ImageBuffer>>>> m_thumb_states;
     std::vector<std::shared_ptr<ktui::State<std::shared_ptr<ktui::ImageBuffer>>>> m_retired_thumb_states;
 

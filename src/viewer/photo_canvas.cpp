@@ -213,6 +213,7 @@ void RenderPhotoCanvas::rotate_90(bool clockwise) {
     auto rotated = rotate_image_90(*m_image->buffer, clockwise);
     if (!rotated) return;
     m_image->buffer = std::move(rotated);
+    m_image->anim_stream.reset();
     if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
         m_image->pages[m_image->current_page] = m_image->buffer;
     }
@@ -239,6 +240,7 @@ void RenderPhotoCanvas::flip(bool horizontal) {
     auto flipped = flip_image(*m_image->buffer, horizontal);
     if (!flipped) return;
     m_image->buffer = std::move(flipped);
+    m_image->anim_stream.reset();
     if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
         m_image->pages[m_image->current_page] = m_image->buffer;
     }
@@ -283,8 +285,8 @@ bool RenderPhotoCanvas::step_page(int delta) {
 }
 
 size_t RenderPhotoCanvas::total_anim_frames() const noexcept {
-    if (!m_image || !m_image->buffer || !m_image->buffer->is_animated()) return 0;
-    return m_image->buffer->frames.size();
+    if (!m_image || !m_image->is_animated()) return 0;
+    return m_image->frame_count();
 }
 
 void RenderPhotoCanvas::toggle_anim_paused() {
@@ -296,12 +298,17 @@ void RenderPhotoCanvas::toggle_anim_paused() {
 }
 
 void RenderPhotoCanvas::step_anim_frame(int delta) {
-    if (!m_image || !m_image->buffer || !m_image->buffer->is_animated()) return;
-    const int n = static_cast<int>(m_image->buffer->frames.size());
+    if (!m_image || !m_image->is_animated() || !m_image->buffer) return;
+    const int n = static_cast<int>(m_image->frame_count());
     if (n <= 1) return;
     m_anim_paused = true;
     m_anim_accum_ms = 0.0;
     const int next = ((static_cast<int>(m_anim_frame_idx) + delta) % n + n) % n;
+    if (m_image->anim_stream) {
+        if (!m_image->anim_stream->seek_frame(static_cast<size_t>(next), m_image->buffer->pixels)) {
+            return;
+        }
+    }
     m_anim_frame_idx = static_cast<size_t>(next);
     ++m_anim_revision;
     mark_needs_paint();
@@ -393,6 +400,7 @@ bool RenderPhotoCanvas::apply_crop() {
     if (!cropped || !cropped->valid()) return false;
 
     m_image->buffer = std::move(cropped);
+    m_image->anim_stream.reset();
     if (m_image->is_multipage() && m_image->current_page < m_image->pages.size()) {
         m_image->pages[m_image->current_page] = m_image->buffer;
     }
@@ -502,12 +510,9 @@ bool RenderPhotoCanvas::needs_animation_tick() const noexcept {
 }
 
 bool RenderPhotoCanvas::tick_animation() {
-    if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->buffer->is_animated() || m_anim_paused) {
+    if (!m_image || !m_image->ok() || !m_image->buffer || !m_image->is_animated() || m_anim_paused) {
         return false;
     }
-    const auto& frames = m_image->buffer->frames;
-    const size_t n = frames.size();
-    if (n <= 1) return false;
 
     const auto now = std::chrono::steady_clock::now();
     const double dt_ms = std::min(
@@ -517,6 +522,35 @@ bool RenderPhotoCanvas::tick_animation() {
     if (dt_ms <= 0.0) return false;
 
     m_anim_accum_ms += dt_ms * static_cast<double>(m_anim_speed);
+
+    if (m_image->anim_stream) {
+        const size_t n = m_image->anim_stream->frame_count();
+        if (n <= 1) return false;
+        const size_t prev_idx = m_anim_frame_idx % n;
+        size_t cur_idx = prev_idx;
+        int guard = 0;
+        while (guard++ < 4) {
+            const double delay = static_cast<double>(std::max<uint32_t>(16u, m_image->anim_stream->current_delay_ms()));
+            if (m_anim_accum_ms < delay) break;
+            m_anim_accum_ms -= delay;
+            cur_idx = (cur_idx + 1u) % n;
+            if (!m_image->anim_stream->seek_frame(cur_idx, m_image->buffer->pixels)) {
+                break;
+            }
+        }
+        if (cur_idx != prev_idx) {
+            m_anim_frame_idx = cur_idx;
+            ++m_anim_revision;
+            mark_needs_paint();
+            if (m_on_anim_state_changed) m_on_anim_state_changed();
+            return true;
+        }
+        return false;
+    }
+
+    const auto& frames = m_image->buffer->frames;
+    const size_t n = frames.size();
+    if (n <= 1) return false;
     const size_t prev_idx = m_anim_frame_idx % n;
     size_t cur_idx = prev_idx;
     int guard = 0;
@@ -647,7 +681,10 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
         const auto& buf = *m_image->buffer;
         const uint8_t* px = nullptr;
         uint32_t rev = 0;
-        if (buf.is_animated()) {
+        if (m_image->anim_stream) {
+            px = buf.pixels.data();
+            rev = m_anim_revision;
+        } else if (buf.is_animated()) {
             const size_t fi = m_anim_frame_idx % buf.frames.size();
             px = buf.frames[fi].pixels.data();
             rev = m_anim_revision;

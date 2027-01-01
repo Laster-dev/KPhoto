@@ -10,8 +10,8 @@ namespace {
 
 constexpr float kThumbImageSz = 56.0f;
 constexpr float kThumbGap = 6.0f;
-constexpr uint32_t kThumbPx = 112u; // 2x DPR crispness
-constexpr size_t kMaxStripItems = 200;
+constexpr uint32_t kThumbPx = 64u;   // Compact 64x64 RGBA (~16 KB/thumb, 3x less RAM than 112x112)
+constexpr size_t kMaxStripItems = 64;
 
 const uint8_t* active_pixels_of(const ktui::ImageBuffer& img) noexcept {
     if (!img.frames.empty() && !img.frames.front().pixels.empty()) {
@@ -131,8 +131,21 @@ bool PhotoFilmstrip::set_items(const std::vector<std::string>& files, int curren
         ++m_generation;
         m_pending_jobs.clear();
     }
-    enqueue_thumbnails_around(current_index);
+    if (m_decoding_enabled) {
+        enqueue_thumbnails_around(current_index);
+    }
     return true;
+}
+
+void PhotoFilmstrip::set_decoding_enabled(bool enabled) {
+    if (m_decoding_enabled == enabled) return;
+    m_decoding_enabled = enabled;
+    if (enabled) {
+        enqueue_thumbnails_around(m_selected_idx.get());
+    } else {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_pending_jobs.clear();
+    }
 }
 
 void PhotoFilmstrip::set_current_index(int current_index) {
@@ -140,7 +153,7 @@ void PhotoFilmstrip::set_current_index(int current_index) {
 }
 
 void PhotoFilmstrip::seed_thumbnail(const std::string& path, const ktui::ImageBuffer& src) {
-    if (path.empty() || !src.valid()) return;
+    if (!m_decoding_enabled || path.empty() || !src.valid()) return;
     for (size_t i = 0; i < m_files.size() && i < m_thumb_states.size(); ++i) {
         if (m_files[i] == path) {
             if (!m_thumb_states[i]->get()) {

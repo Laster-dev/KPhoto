@@ -43,6 +43,9 @@ void PhotoApp::set_filmstrip_revealed(bool revealed) {
     if (m_filmstrip_revealed.get() == revealed) return;
     m_filmstrip_revealed.set(revealed);
     m_filmstrip_handle_visible.set(!revealed);
+    if (m_filmstrip && revealed) {
+        m_filmstrip->set_decoding_enabled(true);
+    }
     if (m_win) m_win->request_redraw();
 }
 
@@ -66,6 +69,7 @@ void PhotoApp::update_filmstrip_visibility(bool force_rebuild) {
     m_hide_timer_active = false;
     m_filmstrip_revealed.set(false);
     m_filmstrip_handle_visible.set(available && mode == FilmstripMode::AutoHide);
+    m_filmstrip->set_decoding_enabled(available && mode == FilmstripMode::Docked);
 
     // Detach old viewer subtree and explicitly unlink shared m_canvas before re-parenting
     // (prevents old parent keeping a dangling child pointer if still held briefly by hover/overlay refs)
@@ -205,19 +209,6 @@ void PhotoApp::on_image_decoded(uint64_t gen,
     update_filmstrip_visibility();
     set_anim_active((ok && decoded->is_animated()) || m_hide_timer_active);
     update_zoom_readout(m_canvas->current_zoom_percent());
-}
-
-void PhotoApp::on_animation_ready(uint64_t gen,
-                                  const std::string& loaded_path,
-                                  std::shared_ptr<DecodedImage> full_decoded) {
-    if (!m_loader || gen != m_loader->current_generation() || loaded_path != m_current_path) return;
-    if (!full_decoded || !full_decoded->ok() || !full_decoded->is_animated()) return;
-    m_canvas->upgrade_image_buffer(full_decoded);
-    m_snap.is_animated = true;
-    m_snap.anim_paused = m_canvas->is_anim_paused();
-    update_anim_readout();
-    set_anim_active(m_canvas->needs_animation_tick() || m_hide_timer_active);
-    sync_chrome();
 }
 
 void PhotoApp::on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
@@ -1269,9 +1260,6 @@ int PhotoApp::run(int argc, char** argv) {
     AsyncImageLoader::Callbacks loader_cb;
     loader_cb.on_decoded = [this](uint64_t gen, const std::string& p, std::shared_ptr<DecodedImage> img) {
         on_image_decoded(gen, p, std::move(img));
-    };
-    loader_cb.on_animation_ready = [this](uint64_t gen, const std::string& p, std::shared_ptr<DecodedImage> img) {
-        on_animation_ready(gen, p, std::move(img));
     };
     loader_cb.on_folder_scanned = [this](uint64_t gen, std::shared_ptr<FolderNavigator> scanned) {
         on_folder_scanned(gen, std::move(scanned));

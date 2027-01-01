@@ -72,6 +72,16 @@ struct ExifMetadata {
     uint32_t iso{0};
 };
 
+// On-demand streaming animation decoder (keeps only 1 RGBA canvas in RAM instead of N uncompressed frames)
+class IAnimatedStream {
+public:
+    virtual ~IAnimatedStream() = default;
+    [[nodiscard]] virtual size_t frame_count() const noexcept = 0;
+    [[nodiscard]] virtual size_t current_frame() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t current_delay_ms() const noexcept = 0;
+    virtual bool seek_frame(size_t target_frame, std::vector<uint8_t>& dst_pixels) = 0;
+};
+
 struct DecodedImage {
     std::string file_path;
     std::string file_name;
@@ -84,7 +94,8 @@ struct DecodedImage {
     bool is_svg{false};
     std::string svg_xml;          // Populated when is_svg == true (infinite vector zoom)
 
-    std::shared_ptr<ktui::ImageBuffer> buffer; // Active RGBA8 static or animated frames
+    std::shared_ptr<ktui::ImageBuffer> buffer; // Active RGBA8 static, animated, or streaming canvas
+    std::shared_ptr<IAnimatedStream> anim_stream; // Optional streaming decoder (e.g. GIF)
     std::vector<std::shared_ptr<ktui::ImageBuffer>> pages; // Multi-page images (e.g. multi-page TIFF)
     size_t current_page{0};
 
@@ -101,11 +112,14 @@ struct DecodedImage {
     }
 
     [[nodiscard]] bool is_animated() const noexcept {
-        return !is_svg && buffer && buffer->is_animated();
+        if (is_svg) return false;
+        if (anim_stream && anim_stream->frame_count() > 1) return true;
+        return buffer && buffer->is_animated();
     }
 
     [[nodiscard]] size_t frame_count() const noexcept {
         if (is_svg) return 1;
+        if (anim_stream) return anim_stream->frame_count();
         return buffer ? buffer->frame_count() : 0;
     }
 

@@ -383,7 +383,7 @@ ktui::WidgetPtr build_settings_page(SettingsState& state) {
                                 })
                         ),
                     ktui::SettingsCard("注册图片文件关联")
-                        .description("将 JPG / PNG / WebP / HEIC / AVIF / TIFF / GIF / SVG 等 23 种格式注册到当前用户配置")
+                        .description("将全部 39 种支持的图片格式（JPEG/JFIF/PNG/APNG/WebP/HEIC/AVIF/TIFF/GIF/BMP/SVG/ICO/PSD/HDR/TGA/DDS/PNM/QOI 与相机 RAW）注册到当前用户配置")
                         .child(
                             ktui::Button("注册关联")
                                 .variant(ktui::ButtonVariant::Accent)

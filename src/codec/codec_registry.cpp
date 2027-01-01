@@ -804,7 +804,7 @@ DecodedImage CodecRegistry::decode_memory(std::span<const uint8_t> bytes,
 
 bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept {
     static constexpr const char* kExts[] = {
-        "jpg", "jpeg", "jpe", "png", "apng", "webp", "gif", "bmp", "dib",
+        "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp", "gif", "bmp", "dib",
         "heic", "heif", "hif", "avif",
         "tif", "tiff", "qoi", "ico", "cur", "svg",
         "tga", "psd", "hdr", "ppm", "pgm", "pbm", "pnm", "pam", "dds",
@@ -818,8 +818,8 @@ bool CodecRegistry::is_supported_extension(std::string_view ext_lower) noexcept 
 
 std::vector<ktui::FileFilter> CodecRegistry::file_dialog_filters() {
     return {
-        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.png;*.apng;*.webp;*.gif;*.bmp;*.dib;*.heic;*.heif;*.hif;*.avif;*.tif;*.tiff;*.qoi;*.ico;*.cur;*.svg;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.dds;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
-        {"常见与现代图片 (JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF)", "*.jpg;*.jpeg;*.jpe;*.png;*.apng;*.webp;*.heic;*.heif;*.hif;*.avif;*.gif;*.bmp;*.tif;*.tiff"},
+        {"所有支持的图像", "*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.apng;*.webp;*.gif;*.bmp;*.dib;*.heic;*.heif;*.hif;*.avif;*.tif;*.tiff;*.qoi;*.ico;*.cur;*.svg;*.tga;*.psd;*.hdr;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.dds;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
+        {"常见与现代图片 (JPEG / PNG / APNG / WebP / HEIC / AVIF / GIF / BMP / TIFF)", "*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.apng;*.webp;*.heic;*.heif;*.hif;*.avif;*.gif;*.bmp;*.dib;*.tif;*.tiff"},
         {"设计 / 3D / 纹理 (PSD / HDR / TGA / DDS / PNM / QOI / SVG / ICO)", "*.psd;*.hdr;*.tga;*.dds;*.ppm;*.pgm;*.pbm;*.pnm;*.pam;*.qoi;*.svg;*.ico;*.cur"},
         {"相机 RAW 预览 (CR2 / NEF / ARW / DNG)", "*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.pef;*.srw;*.raf"},
         {"所有文件", "*.*"},

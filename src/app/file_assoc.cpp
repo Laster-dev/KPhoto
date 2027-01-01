@@ -19,10 +19,11 @@ namespace kphoto {
 
 namespace {
 
-inline constexpr std::array<const char*, 23> kAssocExtensions = {
-    ".jpg", ".jpeg", ".jpe", ".png", ".apng", ".webp", ".gif", ".bmp",
-    ".tif", ".tiff", ".heic", ".heif", ".avif", ".ico", ".svg", ".psd",
-    ".tga", ".hdr", ".dds", ".pbm", ".pgm", ".ppm", ".qoi"
+inline constexpr std::array<const char*, 39> kAssocExtensions = {
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp", ".gif", ".bmp", ".dib",
+    ".tif", ".tiff", ".heic", ".heif", ".hif", ".avif", ".qoi", ".ico", ".cur", ".svg",
+    ".psd", ".tga", ".hdr", ".dds", ".pbm", ".pgm", ".ppm", ".pnm", ".pam",
+    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef", ".srw", ".raf"
 };
 
 #if defined(_WIN32)
@@ -86,11 +87,16 @@ bool reg_read_sz(HKEY root, const wchar_t* subkey, const wchar_t* value_name, st
 
 #elif defined(__linux__)
 
-inline constexpr std::array<const char*, 16> kLinuxMimeTypes = {
+inline constexpr std::array<const char*, 28> kLinuxMimeTypes = {
     "image/jpeg", "image/png", "image/apng", "image/webp",
     "image/gif", "image/bmp", "image/tiff", "image/heif",
     "image/heic", "image/avif", "image/svg+xml", "image/x-icon",
-    "image/vnd.adobe.photoshop", "image/x-tga", "image/x-portable-anymap", "image/qoi"
+    "image/vnd.microsoft.icon", "image/vnd.adobe.photoshop",
+    "image/x-tga", "image/vnd.radiance", "image/x-dds",
+    "image/x-portable-anymap", "image/x-portable-bitmap",
+    "image/x-portable-graymap", "image/x-portable-pixmap", "image/qoi",
+    "image/x-canon-cr2", "image/x-nikon-nef", "image/x-sony-arw",
+    "image/x-adobe-dng", "image/x-olympus-orf", "image/x-fuji-raf"
 };
 
 std::string get_current_exe_path_linux() {

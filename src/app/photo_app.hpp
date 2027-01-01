@@ -31,7 +31,8 @@ public:
 private:
     void sync_chrome();
     void update_zoom_readout(float zoom_pct);
-    void update_filmstrip_visibility();
+    void update_filmstrip_visibility(bool force_rebuild = false);
+    void set_filmstrip_revealed(bool revealed);
     void open_image_file(const std::string& path, bool rescan_folder);
     void trigger_open_dialog();
     void trigger_save_as_dialog();
@@ -70,16 +71,25 @@ private:
     ktui::State<bool> m_show_bottom_bar{true};
     ktui::State<bool> m_show_viewer{true};
     ktui::State<bool> m_in_settings_state{false};
+    ktui::State<bool> m_filmstrip_revealed{false};
+    ktui::State<bool> m_filmstrip_handle_visible{false};
     uint64_t m_info_dialog_overlay_id{0};
 
     std::shared_ptr<RenderPhotoCanvas> m_canvas;
-    std::shared_ptr<RenderPhotoFilmstrip> m_filmstrip;
-    std::shared_ptr<RenderViewerSplit> m_viewer_split;
+    std::unique_ptr<PhotoFilmstrip> m_filmstrip;
+    std::shared_ptr<ktui::RenderDecoratedBox> m_viewer_host;
     std::shared_ptr<RenderPhotoTopBar> m_top_bar;
     std::shared_ptr<RenderPhotoBottomBar> m_bottom_bar;
     std::unique_ptr<AsyncImageLoader> m_loader;
     ktui::PopupHandle m_context_popup;
     std::string m_current_path;
+
+    bool m_strip_built_once{false};
+    bool m_strip_available{false};
+    FilmstripMode m_strip_mode{FilmstripMode::AutoHide};
+    FilmstripPosition m_strip_pos{FilmstripPosition::Bottom};
+    bool m_hide_timer_active{false};
+    std::chrono::steady_clock::time_point m_hide_deadline{};
 
     // Animation ticker state (0% CPU for static images)
     std::mutex m_anim_mtx;

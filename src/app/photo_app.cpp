@@ -38,7 +38,15 @@ void PhotoApp::update_zoom_readout(float zoom_pct) {
     sync_chrome();
 }
 
-void PhotoApp::update_filmstrip_visibility() {
+void PhotoApp::set_filmstrip_revealed(bool revealed) {
+    if (!m_strip_available || m_strip_mode != FilmstripMode::AutoHide) revealed = false;
+    if (m_filmstrip_revealed.get() == revealed) return;
+    m_filmstrip_revealed.set(revealed);
+    m_filmstrip_handle_visible.set(!revealed);
+    if (m_win) m_win->request_redraw();
+}
+
+void PhotoApp::update_filmstrip_visibility(bool force_rebuild) {
     const auto mode = static_cast<FilmstripMode>(std::clamp(m_settings.filmstrip_mode_idx.get(), 0, 2));
     if (mode != FilmstripMode::Hidden) {
         m_settings.last_active_filmstrip_mode = static_cast<int>(mode);
@@ -46,9 +54,34 @@ void PhotoApp::update_filmstrip_visibility() {
     m_snap.filmstrip_open = (mode != FilmstripMode::Hidden);
     const bool available = !m_snap.in_settings && !m_snap.is_fullscreen && m_navigator.count() > 1;
     const auto pos = static_cast<FilmstripPosition>(std::clamp(m_settings.filmstrip_position_idx.get(), 0, 3));
-    if (m_viewer_split) {
-        m_viewer_split->set_filmstrip_config(available, mode, pos);
+
+    const bool changed = !m_strip_built_once || force_rebuild ||
+        m_strip_available != available || m_strip_mode != mode || m_strip_pos != pos;
+    if (!changed || !m_viewer_host || !m_filmstrip) return;
+
+    m_strip_built_once = true;
+    m_strip_available = available;
+    m_strip_mode = mode;
+    m_strip_pos = pos;
+    m_hide_timer_active = false;
+    m_filmstrip_revealed.set(false);
+    m_filmstrip_handle_visible.set(available && mode == FilmstripMode::AutoHide);
+
+    // Detach old viewer subtree before re-attaching shared m_canvas into new native KTUI layout
+    m_viewer_host->set_child_box(nullptr);
+    ktui::WidgetPtr viewer_w = m_filmstrip->build_viewer_widget(
+        std::make_shared<PhotoCanvasWidget>(m_canvas),
+        available,
+        mode,
+        pos,
+        m_filmstrip_revealed,
+        m_filmstrip_handle_visible);
+    if (viewer_w) {
+        m_viewer_host->set_child_box(viewer_w->create_render_node());
     }
+    m_viewer_host->mark_needs_layout();
+    m_viewer_host->mark_needs_paint();
+    if (m_win) m_win->request_redraw();
 }
 
 void PhotoApp::set_anim_active(bool active) {
@@ -149,7 +182,7 @@ void PhotoApp::on_image_decoded(uint64_t gen,
         m_snap.index_text.clear();
     }
     update_filmstrip_visibility();
-    set_anim_active((ok && decoded->is_animated()) || (m_viewer_split && m_viewer_split->needs_tick()));
+    set_anim_active((ok && decoded->is_animated()) || m_hide_timer_active);
     update_zoom_readout(m_canvas->current_zoom_percent());
 }
 
@@ -164,8 +197,8 @@ void PhotoApp::on_folder_scanned(uint64_t gen, std::shared_ptr<FolderNavigator> 
     } else {
         m_snap.index_text.clear();
     }
-    if (m_filmstrip) m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
-    update_filmstrip_visibility();
+    const bool list_changed = m_filmstrip && m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
+    update_filmstrip_visibility(list_changed);
     sync_chrome();
 }
 
@@ -235,8 +268,8 @@ void PhotoApp::paste_clipboard_image() {
     m_snap.dimensions_text = dbuf;
     m_snap.index_text.clear();
     m_snap.page_text.clear();
-    if (m_filmstrip) m_filmstrip->set_items({}, -1);
-    update_filmstrip_visibility();
+    const bool list_changed = m_filmstrip && m_filmstrip->set_items({}, -1);
+    update_filmstrip_visibility(list_changed);
     set_anim_active(false);
     update_zoom_readout(m_canvas->current_zoom_percent());
 }
@@ -349,8 +382,8 @@ void PhotoApp::delete_current_file() {
     if (!move_file_to_recycle_bin(m_current_path)) return;
     if (m_loader) m_loader->clear_preload_cache();
     const std::string next = m_navigator.remove_current();
-    if (m_filmstrip) m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
-    update_filmstrip_visibility();
+    const bool list_changed = m_filmstrip && m_filmstrip->set_items(m_navigator.files(), m_navigator.current_index());
+    update_filmstrip_visibility(list_changed);
     if (!next.empty()) {
         if (m_navigator.count() <= 1) set_slideshow_active(false);
         open_image_file(next, false);
@@ -707,14 +740,14 @@ void PhotoApp::build_window_content() {
         std::make_shared<SharedNodeWidget<RenderPhotoTopBar>>(m_top_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_top_bar);
 
-    ktui::WidgetPtr split_w = std::make_shared<SharedNodeWidget<RenderViewerSplit>>(m_viewer_split);
+    ktui::WidgetPtr viewer_host_w = std::make_shared<SharedNodeWidget<ktui::RenderDecoratedBox>>(m_viewer_host);
 
     ktui::WidgetPtr bottom_bar_w = ktui::Visibility {
         std::make_shared<SharedNodeWidget<RenderPhotoBottomBar>>(m_bottom_bar)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_bottom_bar);
 
     ktui::WidgetPtr viewer_page = ktui::Visibility {
-        std::move(split_w)
+        std::move(viewer_host_w)
     }.visible(true).bind(&ktui::RenderVisibility::set_visible, m_show_viewer);
 
     ktui::WidgetPtr settings_page = ktui::Visibility {
@@ -754,13 +787,16 @@ void PhotoApp::start_background_tickers() {
             ktui::Application::post_task_if_alive([this]() {
                 bool redraw = false;
                 if (m_canvas && m_canvas->tick_animation()) redraw = true;
-                if (m_viewer_split && m_viewer_split->tick()) redraw = true;
+                if (m_hide_timer_active && std::chrono::steady_clock::now() >= m_hide_deadline) {
+                    m_hide_timer_active = false;
+                    set_filmstrip_revealed(false);
+                    redraw = true;
+                }
                 if (redraw && m_win) {
                     m_win->request_redraw();
                 }
                 const bool still_active =
-                    (m_canvas && m_canvas->needs_animation_tick()) ||
-                    (m_viewer_split && m_viewer_split->needs_tick());
+                    (m_canvas && m_canvas->needs_animation_tick()) || m_hide_timer_active;
                 if (!still_active) {
                     set_anim_active(false);
                 }
@@ -839,9 +875,39 @@ int PhotoApp::run(int argc, char** argv) {
     m_settings.window = m_win.get();
 
     m_canvas = std::make_shared<RenderPhotoCanvas>();
-    m_filmstrip = std::make_shared<RenderPhotoFilmstrip>(&m_codecs);
-    m_viewer_split = std::make_shared<RenderViewerSplit>(m_canvas, m_filmstrip);
-    m_viewer_split->set_on_request_tick([this]() { set_anim_active(true); });
+    m_filmstrip = std::make_unique<PhotoFilmstrip>(&m_codecs);
+    m_viewer_host = std::make_shared<ktui::RenderDecoratedBox>();
+    m_viewer_host->on_pointer_hover = [this](ktui::PointerEvent& e) {
+        if (!m_strip_available || m_strip_mode != FilmstripMode::AutoHide) return;
+        const ktui::Vec2 sz = m_viewer_host->size();
+        if (sz.x <= 1.0f || sz.y <= 1.0f) return;
+        constexpr float kTrigger = 76.0f;
+        constexpr float kKeep = PhotoFilmstrip::kStripThickness + 44.0f;
+        const float zone = m_filmstrip_revealed.get() ? kKeep : kTrigger;
+        bool in_zone = false;
+        switch (m_strip_pos) {
+            case FilmstripPosition::Bottom: in_zone = (e.local_position.y >= sz.y - zone); break;
+            case FilmstripPosition::Top:    in_zone = (e.local_position.y <= zone); break;
+            case FilmstripPosition::Left:   in_zone = (e.local_position.x <= zone); break;
+            case FilmstripPosition::Right:  in_zone = (e.local_position.x >= sz.x - zone); break;
+        }
+        if (in_zone) {
+            m_hide_timer_active = false;
+            set_filmstrip_revealed(true);
+        } else if (m_filmstrip_revealed.get() && !m_hide_timer_active) {
+            m_hide_timer_active = true;
+            m_hide_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(280);
+            set_anim_active(true);
+        }
+    };
+    m_viewer_host->on_pointer_exit = [this](ktui::PointerEvent&) {
+        if (!m_strip_available || m_strip_mode != FilmstripMode::AutoHide) return;
+        if (m_filmstrip_revealed.get() && !m_hide_timer_active) {
+            m_hide_timer_active = true;
+            m_hide_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(280);
+            set_anim_active(true);
+        }
+    };
     m_snap.recent_files = m_settings.recent_files;
     m_snap.filmstrip_open = (m_settings.filmstrip_mode_idx.get() != 2);
 

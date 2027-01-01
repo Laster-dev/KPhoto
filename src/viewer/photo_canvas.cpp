@@ -152,13 +152,13 @@ void RenderPhotoCanvas::clamp_pan() noexcept {
     const float dw = static_cast<float>(m_image->original_width) * sc;
     const float dh = static_cast<float>(m_image->original_height) * sc;
 
-    const float max_x = std::max(0.0f, (dw - sz.x) * 0.5f + 48.0f);
-    const float max_y = std::max(0.0f, (dh - sz.y) * 0.5f + 48.0f);
-    if (dw <= sz.x) m_pan.x = 0.0f;
-    else m_pan.x = std::clamp(m_pan.x, -max_x, max_x);
-
-    if (dh <= sz.y) m_pan.y = 0.0f;
-    else m_pan.y = std::clamp(m_pan.y, -max_y, max_y);
+    // Keep at least a visible portion of the image inside the viewport without snapping to center
+    const float keep_x = std::min(dw * 0.25f, 64.0f);
+    const float keep_y = std::min(dh * 0.25f, 64.0f);
+    const float max_x = std::max(0.0f, (sz.x + dw) * 0.5f - keep_x);
+    const float max_y = std::max(0.0f, (sz.y + dh) * 0.5f - keep_y);
+    m_pan.x = std::clamp(m_pan.x, -max_x, max_x);
+    m_pan.y = std::clamp(m_pan.y, -max_y, max_y);
 }
 
 void RenderPhotoCanvas::zoom_at_point(float target_scale, ktui::PointF local_anchor) {
@@ -172,11 +172,23 @@ void RenderPhotoCanvas::zoom_at_point(float target_scale, ktui::PointF local_anc
     const float cy = sz.y * 0.5f;
     const float ratio = new_scale / std::max(1e-4f, old_scale);
 
-    // Keep pixel under local_anchor stationary during zoom
+    // Keep pixel under local_anchor strictly stationary during zoom
     m_pan.x = (local_anchor.x - cx) * (1.0f - ratio) + m_pan.x * ratio;
     m_pan.y = (local_anchor.y - cy) * (1.0f - ratio) + m_pan.y * ratio;
     m_fit_mode = false;
     m_scale = new_scale;
+
+    // When zooming out smaller than viewport, gently pull back toward center
+    if (new_scale < old_scale) {
+        const float dw = static_cast<float>(m_image->original_width) * new_scale;
+        const float dh = static_cast<float>(m_image->original_height) * new_scale;
+        if (dw <= sz.x && dh <= sz.y) {
+            m_pan.x *= 0.65f;
+            m_pan.y *= 0.65f;
+            if (std::abs(m_pan.x) < 2.0f) m_pan.x = 0.0f;
+            if (std::abs(m_pan.y) < 2.0f) m_pan.y = 0.0f;
+        }
+    }
     clamp_pan();
     mark_needs_paint();
     notify_zoom();

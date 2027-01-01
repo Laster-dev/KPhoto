@@ -93,15 +93,28 @@ public:
         }
     }
 
-    [[nodiscard]] bool has_prev() const noexcept { return m_files.size() > 1; }
-    [[nodiscard]] bool has_next() const noexcept { return m_files.size() > 1; }
+    void set_loop_navigation(bool loop) noexcept { m_loop = loop; }
+    [[nodiscard]] bool loop_navigation() const noexcept { return m_loop; }
+
+    [[nodiscard]] bool has_prev() const noexcept {
+        if (m_files.size() <= 1) return false;
+        return m_loop || m_index > 0;
+    }
+    [[nodiscard]] bool has_next() const noexcept {
+        if (m_files.size() <= 1) return false;
+        return m_loop || m_index + 1 < static_cast<int>(m_files.size());
+    }
     [[nodiscard]] size_t count() const noexcept { return m_files.size(); }
     [[nodiscard]] int current_index() const noexcept { return m_index; }
 
     std::string step(int delta) {
         if (m_files.empty()) return {};
         const int n = static_cast<int>(m_files.size());
-        m_index = ((m_index + delta) % n + n) % n;
+        if (m_loop) {
+            m_index = ((m_index + delta) % n + n) % n;
+        } else {
+            m_index = std::clamp(m_index + delta, 0, n - 1);
+        }
         return m_files[static_cast<size_t>(m_index)];
     }
 
@@ -158,6 +171,7 @@ private:
 
     std::vector<std::string> m_files;
     int m_index{-1};
+    bool m_loop{true};
 };
 
 } // namespace kphoto

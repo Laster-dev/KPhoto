@@ -10,6 +10,18 @@
 
 namespace kphoto {
 
+enum class TransparentBgStyle : int {
+    Checkerboard = 0,
+    SolidDark = 1,
+    SolidLight = 2,
+    Transparent = 3,
+};
+
+enum class WheelBehavior : int {
+    Zoom = 0,
+    Navigate = 1,
+};
+
 class RenderPhotoCanvas final : public ktui::RenderBox {
 public:
     RenderPhotoCanvas();
@@ -21,6 +33,11 @@ public:
     void set_on_zoom_changed(std::function<void(float)> cb) { m_on_zoom_changed = std::move(cb); }
     void set_on_open_requested(std::function<void()> cb) { m_on_open_requested = std::move(cb); }
     void set_on_edge_hover(std::function<void(bool near_bottom)> cb) { m_on_edge_hover = std::move(cb); }
+    void set_on_navigate_step(std::function<void(int delta)> cb) { m_on_navigate_step = std::move(cb); }
+
+    void set_transparent_bg_style(TransparentBgStyle style);
+    void set_wheel_behavior(WheelBehavior behavior) noexcept { m_wheel_behavior = behavior; }
+    void set_upscale_small_images(bool upscale);
 
     void set_fullscreen_mode(bool fs);
     void zoom_in();
@@ -68,6 +85,10 @@ private:
     std::function<void(float)> m_on_zoom_changed;
     std::function<void()> m_on_open_requested;
     std::function<void(bool)> m_on_edge_hover;
+    std::function<void(int)> m_on_navigate_step;
+    TransparentBgStyle m_transparent_bg{TransparentBgStyle::Checkerboard};
+    WheelBehavior m_wheel_behavior{WheelBehavior::Zoom};
+    bool m_upscale_small_images{false};
 };
 
 class PhotoCanvasWidget final : public ktui::Widget {

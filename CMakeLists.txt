@@ -457,6 +457,8 @@ endif()
 # ==================== KPhoto Executable ====================
 set(KPHOTO_SOURCES
     src/main.cpp
+    src/app/settings_state.cpp
+    src/app/settings_page.cpp
     src/viewer/photo_canvas.cpp
     src/viewer/photo_chrome.cpp
 )

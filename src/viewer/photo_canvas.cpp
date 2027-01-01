@@ -37,6 +37,23 @@ void RenderPhotoCanvas::set_loading(bool loading, std::string loading_name) {
     mark_needs_paint();
 }
 
+void RenderPhotoCanvas::set_transparent_bg_style(TransparentBgStyle style) {
+    if (m_transparent_bg == style) return;
+    m_transparent_bg = style;
+    mark_needs_paint();
+}
+
+void RenderPhotoCanvas::set_upscale_small_images(bool upscale) {
+    if (m_upscale_small_images == upscale) return;
+    m_upscale_small_images = upscale;
+    if (m_fit_mode) {
+        m_pan = {0.0f, 0.0f};
+        m_scale = compute_fit_scale();
+        mark_needs_paint();
+        notify_zoom();
+    }
+}
+
 void RenderPhotoCanvas::set_fullscreen_mode(bool fs) {
     if (m_fullscreen_mode == fs) return;
     m_fullscreen_mode = fs;
@@ -61,8 +78,8 @@ float RenderPhotoCanvas::compute_fit_scale() const noexcept {
     const float ih = static_cast<float>(m_image->original_height);
     if (iw <= 0.0f || ih <= 0.0f) return 1.0f;
     const float s = std::min(vw / iw, vh / ih);
-    // In fullscreen, allow fitting small images nicely up to screen; in windowed mode keep 1:1 cap for tiny raster icons
-    if (m_fullscreen_mode || m_image->is_svg) {
+    // In fullscreen or when upscale-small-images is enabled, allow fitting small images up to viewport
+    if (m_fullscreen_mode || m_upscale_small_images || m_image->is_svg) {
         return std::clamp(s, kMinZoom, kMaxZoom);
     }
     return std::clamp(std::min(1.0f, s), kMinZoom, kMaxZoom);
@@ -291,38 +308,45 @@ void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
     const float y0 = std::round((sz.y - dh) * 0.5f + m_pan.y);
     const ktui::Rect dst = ktui::Rect::from_xywh(x0, y0, dw, dh);
 
-    // Subtle alpha checkerboard behind image (clipped to visible portion of dst)
+    // Alpha backdrop behind image (clipped to visible portion of dst)
     const ktui::Rect vis_dst{
         std::max(dst.min_x, 0.0f),
         std::max(dst.min_y, 0.0f),
         std::min(dst.max_x, sz.x),
         std::min(dst.max_y, sz.y),
     };
-    if (vis_dst.width() > 0.0f && vis_dst.height() > 0.0f) {
-        const ktui::Color c1 = theme.is_dark
-            ? ktui::Color{0.16f, 0.165f, 0.18f, 1.0f}
-            : ktui::Color{0.88f, 0.89f, 0.91f, 1.0f};
-        const ktui::Color c2 = theme.is_dark
-            ? ktui::Color{0.12f, 0.125f, 0.14f, 1.0f}
-            : ktui::Color{0.95f, 0.96f, 0.97f, 1.0f};
-        ctx.draw_rect(vis_dst, c1, 0.0f, 0.0f);
-        // Only draw individual checkerboard tiles when tile count is reasonable
-        constexpr float kTile = 12.0f;
-        if (vis_dst.width() * vis_dst.height() <= 2600.0f * 1600.0f) {
-            ctx.push_clip(vis_dst, 0.0f);
-            const int ix0 = static_cast<int>(std::floor((vis_dst.min_x - dst.min_x) / kTile));
-            const int iy0 = static_cast<int>(std::floor((vis_dst.min_y - dst.min_y) / kTile));
-            const int ix1 = static_cast<int>(std::ceil((vis_dst.max_x - dst.min_x) / kTile));
-            const int iy1 = static_cast<int>(std::ceil((vis_dst.max_y - dst.min_y) / kTile));
-            for (int iy = iy0; iy < iy1; ++iy) {
-                for (int ix = ix0; ix < ix1; ++ix) {
-                    if (((ix + iy) & 1) == 0) continue;
-                    ctx.draw_rect(
-                        ktui::Rect::from_xywh(dst.min_x + ix * kTile, dst.min_y + iy * kTile, kTile, kTile),
-                        c2, 0.0f, 0.0f);
+    if (vis_dst.width() > 0.0f && vis_dst.height() > 0.0f &&
+        m_transparent_bg != TransparentBgStyle::Transparent) {
+        if (m_transparent_bg == TransparentBgStyle::SolidDark) {
+            ctx.draw_rect(vis_dst, ktui::Color{0.10f, 0.105f, 0.12f, 1.0f}, 0.0f, 0.0f);
+        } else if (m_transparent_bg == TransparentBgStyle::SolidLight) {
+            ctx.draw_rect(vis_dst, ktui::Color{0.94f, 0.95f, 0.96f, 1.0f}, 0.0f, 0.0f);
+        } else {
+            const ktui::Color c1 = theme.is_dark
+                ? ktui::Color{0.16f, 0.165f, 0.18f, 1.0f}
+                : ktui::Color{0.88f, 0.89f, 0.91f, 1.0f};
+            const ktui::Color c2 = theme.is_dark
+                ? ktui::Color{0.12f, 0.125f, 0.14f, 1.0f}
+                : ktui::Color{0.95f, 0.96f, 0.97f, 1.0f};
+            ctx.draw_rect(vis_dst, c1, 0.0f, 0.0f);
+            // Only draw individual checkerboard tiles when tile count is reasonable
+            constexpr float kTile = 12.0f;
+            if (vis_dst.width() * vis_dst.height() <= 2600.0f * 1600.0f) {
+                ctx.push_clip(vis_dst, 0.0f);
+                const int ix0 = static_cast<int>(std::floor((vis_dst.min_x - dst.min_x) / kTile));
+                const int iy0 = static_cast<int>(std::floor((vis_dst.min_y - dst.min_y) / kTile));
+                const int ix1 = static_cast<int>(std::ceil((vis_dst.max_x - dst.min_x) / kTile));
+                const int iy1 = static_cast<int>(std::ceil((vis_dst.max_y - dst.min_y) / kTile));
+                for (int iy = iy0; iy < iy1; ++iy) {
+                    for (int ix = ix0; ix < ix1; ++ix) {
+                        if (((ix + iy) & 1) == 0) continue;
+                        ctx.draw_rect(
+                            ktui::Rect::from_xywh(dst.min_x + ix * kTile, dst.min_y + iy * kTile, kTile, kTile),
+                            c2, 0.0f, 0.0f);
+                    }
                 }
+                ctx.pop_clip();
             }
-            ctx.pop_clip();
         }
     }
 
@@ -372,6 +396,12 @@ ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::Inp
         if (!m_image || !m_image->ok()) return ktui::InputMessageResult::Ignored;
         const float dy = ev.delta.y;
         if (std::abs(dy) > 1e-4f) {
+            const bool ctrl = ev.modifiers.ctrl;
+            const bool do_navigate = (m_wheel_behavior == WheelBehavior::Navigate) ? !ctrl : ctrl;
+            if (do_navigate && m_on_navigate_step) {
+                m_on_navigate_step(dy > 0.0f ? -1 : 1);
+                return ktui::InputMessageResult::Handled;
+            }
             const float factor = (dy > 0.0f) ? kZoomStep : (1.0f / kZoomStep);
             zoom_at_point(effective_scale() * factor, ev.local_position);
             return ktui::InputMessageResult::Handled;

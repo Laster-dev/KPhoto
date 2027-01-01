@@ -1,0 +1,357 @@
+#include "photo_canvas.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace kphoto {
+
+namespace {
+
+constexpr float kMinZoom = 0.05f;
+constexpr float kMaxZoom = 32.0f;
+constexpr float kZoomStep = 1.20f;
+constexpr float kFitMargin = 24.0f;
+
+} // namespace
+
+RenderPhotoCanvas::RenderPhotoCanvas() {
+    cursor_shape = ktui::CursorShape::Arrow;
+}
+
+void RenderPhotoCanvas::set_image(std::shared_ptr<DecodedImage> img) {
+    m_image = std::move(img);
+    m_fit_mode = true;
+    m_pan = {0.0f, 0.0f};
+    m_last_anim_frame = 0;
+    m_anim_revision = 0;
+    m_scale = compute_fit_scale();
+    mark_needs_paint();
+    notify_zoom();
+}
+
+float RenderPhotoCanvas::compute_fit_scale() const noexcept {
+    if (!m_image || !m_image->ok()) return 1.0f;
+    const ktui::Vec2 sz = size();
+    const float vw = std::max(1.0f, sz.x - kFitMargin * 2.0f);
+    const float vh = std::max(1.0f, sz.y - kFitMargin * 2.0f);
+    const float iw = static_cast<float>(m_image->original_width);
+    const float ih = static_cast<float>(m_image->original_height);
+    if (iw <= 0.0f || ih <= 0.0f) return 1.0f;
+    const float s = std::min(vw / iw, vh / ih);
+    // Avoid upscaling tiny icons by default in fit mode (except SVG)
+    return m_image->is_svg ? std::clamp(s, kMinZoom, 4.0f) : std::clamp(std::min(1.0f, s), kMinZoom, kMaxZoom);
+}
+
+float RenderPhotoCanvas::effective_scale() const noexcept {
+    return m_fit_mode ? compute_fit_scale() : m_scale;
+}
+
+float RenderPhotoCanvas::current_zoom_percent() const noexcept {
+    return effective_scale() * 100.0f;
+}
+
+void RenderPhotoCanvas::notify_zoom() {
+    if (m_on_zoom_changed) {
+        m_on_zoom_changed(current_zoom_percent());
+    }
+}
+
+void RenderPhotoCanvas::clamp_pan() noexcept {
+    if (!m_image || !m_image->ok()) {
+        m_pan = {0.0f, 0.0f};
+        return;
+    }
+    const ktui::Vec2 sz = size();
+    const float sc = effective_scale();
+    const float dw = static_cast<float>(m_image->original_width) * sc;
+    const float dh = static_cast<float>(m_image->original_height) * sc;
+
+    const float max_x = std::max(0.0f, (dw - sz.x) * 0.5f + 48.0f);
+    const float max_y = std::max(0.0f, (dh - sz.y) * 0.5f + 48.0f);
+    if (dw <= sz.x) m_pan.x = 0.0f;
+    else m_pan.x = std::clamp(m_pan.x, -max_x, max_x);
+
+    if (dh <= sz.y) m_pan.y = 0.0f;
+    else m_pan.y = std::clamp(m_pan.y, -max_y, max_y);
+}
+
+void RenderPhotoCanvas::zoom_at_point(float target_scale, ktui::PointF local_anchor) {
+    if (!m_image || !m_image->ok()) return;
+    const float old_scale = effective_scale();
+    const float new_scale = std::clamp(target_scale, kMinZoom, kMaxZoom);
+    if (std::abs(new_scale - old_scale) < 1e-4f) return;
+
+    const ktui::Vec2 sz = size();
+    const float cx = sz.x * 0.5f;
+    const float cy = sz.y * 0.5f;
+    const float ratio = new_scale / std::max(1e-4f, old_scale);
+
+    // Keep pixel under local_anchor stationary during zoom
+    m_pan.x = (local_anchor.x - cx) * (1.0f - ratio) + m_pan.x * ratio;
+    m_pan.y = (local_anchor.y - cy) * (1.0f - ratio) + m_pan.y * ratio;
+    m_fit_mode = false;
+    m_scale = new_scale;
+    clamp_pan();
+    mark_needs_paint();
+    notify_zoom();
+}
+
+void RenderPhotoCanvas::zoom_in() {
+    const ktui::Vec2 sz = size();
+    zoom_at_point(effective_scale() * kZoomStep, {sz.x * 0.5f, sz.y * 0.5f});
+}
+
+void RenderPhotoCanvas::zoom_out() {
+    const ktui::Vec2 sz = size();
+    zoom_at_point(effective_scale() / kZoomStep, {sz.x * 0.5f, sz.y * 0.5f});
+}
+
+void RenderPhotoCanvas::zoom_fit() {
+    if (!m_image || !m_image->ok()) return;
+    m_fit_mode = true;
+    m_pan = {0.0f, 0.0f};
+    m_scale = compute_fit_scale();
+    mark_needs_paint();
+    notify_zoom();
+}
+
+void RenderPhotoCanvas::zoom_actual_size() {
+    if (!m_image || !m_image->ok()) return;
+    m_fit_mode = false;
+    m_scale = 1.0f;
+    m_pan = {0.0f, 0.0f};
+    clamp_pan();
+    mark_needs_paint();
+    notify_zoom();
+}
+
+void RenderPhotoCanvas::rotate_90(bool clockwise) {
+    if (!m_image || !m_image->ok() || m_image->is_svg || !m_image->buffer) return;
+    auto rotated = rotate_image_90(*m_image->buffer, clockwise);
+    if (!rotated) return;
+    m_image->buffer = std::move(rotated);
+    m_image->original_width = m_image->buffer->width;
+    m_image->original_height = m_image->buffer->height;
+    m_last_anim_frame = 0;
+    m_anim_revision = 0;
+    if (m_fit_mode) {
+        m_pan = {0.0f, 0.0f};
+        m_scale = compute_fit_scale();
+    } else {
+        clamp_pan();
+    }
+    mark_needs_paint();
+    notify_zoom();
+}
+
+bool RenderPhotoCanvas::needs_animation_tick() const noexcept {
+    return m_image && m_image->is_animated();
+}
+
+void RenderPhotoCanvas::perform_layout() {
+    const auto c = constraints();
+    const float w = std::isfinite(c.max_width) ? c.max_width : 640.0f;
+    const float h = std::isfinite(c.max_height) ? c.max_height : 480.0f;
+    set_size({std::max(1.0f, w), std::max(1.0f, h)});
+    if (m_fit_mode) {
+        m_scale = compute_fit_scale();
+        m_pan = {0.0f, 0.0f};
+    } else {
+        clamp_pan();
+    }
+}
+
+void RenderPhotoCanvas::paint(ktui::PaintContext& ctx) {
+    const auto& theme = ktui::ThemeContext::current();
+    const ktui::Vec2 sz = size();
+    const ktui::Rect bounds = ktui::Rect::from_xywh(0.0f, 0.0f, sz.x, sz.y);
+
+    // Subtle canvas surface
+    const ktui::Color bg = theme.is_dark
+        ? ktui::Color{0.08f, 0.085f, 0.10f, 0.42f}
+        : ktui::Color{0.94f, 0.95f, 0.97f, 0.65f};
+    const ktui::Color border = theme.is_dark
+        ? ktui::Color{1.0f, 1.0f, 1.0f, 0.06f}
+        : ktui::Color{0.0f, 0.0f, 0.0f, 0.07f};
+    ctx.draw_rect(bounds, bg, 8.0f, 0.0f);
+    ctx.draw_rect(bounds, border, 8.0f, 1.0f);
+
+    ctx.push_clip(bounds, 8.0f);
+
+    if (!m_image) {
+        const std::string title = "KPhoto";
+        const std::string sub = "点击左上角「打开」按钮，或直接拖入任意图片开始浏览";
+        const std::string fmts = "支持 JPEG / PNG / WebP(含动图) / GIF / BMP / QOI / ICO / SVG / TGA / PSD / HDR / RAW 预览";
+        const ktui::Vec2 ts = ktui::TextMeasure::measure(title, 26.0f, ktui::FontWeight::SemiBold);
+        const ktui::Vec2 ss = ktui::TextMeasure::measure(sub, 13.5f);
+        const ktui::Vec2 fs = ktui::TextMeasure::measure(fmts, 11.5f);
+        const float cy = sz.y * 0.5f;
+        ctx.draw_text(title, ktui::PointF{(sz.x - ts.x) * 0.5f, cy - 36.0f}, 26.0f, theme.colors.text_primary, ktui::FontWeight::SemiBold);
+        ctx.draw_text(sub, ktui::PointF{(sz.x - ss.x) * 0.5f, cy + 4.0f}, 13.5f, theme.colors.text_secondary);
+        ctx.draw_text(fmts, ktui::PointF{(sz.x - fs.x) * 0.5f, cy + 28.0f}, 11.5f, theme.colors.text_disabled);
+        ctx.pop_clip();
+        return;
+    }
+
+    if (!m_image->ok()) {
+        const std::string title = "无法打开图像";
+        const std::string err = m_image->error_message.empty() ? "未知解码错误" : m_image->error_message;
+        const ktui::Vec2 ts = ktui::TextMeasure::measure(title, 18.0f, ktui::FontWeight::SemiBold);
+        const ktui::Vec2 es = ktui::TextMeasure::measure(err, 13.0f);
+        const float cy = sz.y * 0.5f;
+        ctx.draw_text(title, ktui::PointF{(sz.x - ts.x) * 0.5f, cy - 20.0f}, 18.0f, theme.colors.text_primary, ktui::FontWeight::SemiBold);
+        ctx.draw_text(err, ktui::PointF{(sz.x - es.x) * 0.5f, cy + 10.0f}, 13.0f, theme.colors.text_secondary);
+        ctx.pop_clip();
+        return;
+    }
+
+    const float sc = effective_scale();
+    const float dw = static_cast<float>(m_image->original_width) * sc;
+    const float dh = static_cast<float>(m_image->original_height) * sc;
+    const float x0 = std::round((sz.x - dw) * 0.5f + m_pan.x);
+    const float y0 = std::round((sz.y - dh) * 0.5f + m_pan.y);
+    const ktui::Rect dst = ktui::Rect::from_xywh(x0, y0, dw, dh);
+
+    // Subtle alpha checkerboard behind image (clipped to visible portion of dst)
+    const ktui::Rect vis_dst{
+        std::max(dst.min_x, 0.0f),
+        std::max(dst.min_y, 0.0f),
+        std::min(dst.max_x, sz.x),
+        std::min(dst.max_y, sz.y),
+    };
+    if (vis_dst.width() > 0.0f && vis_dst.height() > 0.0f) {
+        const ktui::Color c1 = theme.is_dark
+            ? ktui::Color{0.16f, 0.165f, 0.18f, 1.0f}
+            : ktui::Color{0.88f, 0.89f, 0.91f, 1.0f};
+        const ktui::Color c2 = theme.is_dark
+            ? ktui::Color{0.12f, 0.125f, 0.14f, 1.0f}
+            : ktui::Color{0.95f, 0.96f, 0.97f, 1.0f};
+        ctx.draw_rect(vis_dst, c1, 0.0f, 0.0f);
+        // Only draw individual checkerboard tiles when tile count is reasonable
+        constexpr float kTile = 12.0f;
+        if (vis_dst.width() * vis_dst.height() <= 2600.0f * 1600.0f) {
+            ctx.push_clip(vis_dst, 0.0f);
+            const int ix0 = static_cast<int>(std::floor((vis_dst.min_x - dst.min_x) / kTile));
+            const int iy0 = static_cast<int>(std::floor((vis_dst.min_y - dst.min_y) / kTile));
+            const int ix1 = static_cast<int>(std::ceil((vis_dst.max_x - dst.min_x) / kTile));
+            const int iy1 = static_cast<int>(std::ceil((vis_dst.max_y - dst.min_y) / kTile));
+            for (int iy = iy0; iy < iy1; ++iy) {
+                for (int ix = ix0; ix < ix1; ++ix) {
+                    if (((ix + iy) & 1) == 0) continue;
+                    ctx.draw_rect(
+                        ktui::Rect::from_xywh(dst.min_x + ix * kTile, dst.min_y + iy * kTile, kTile, kTile),
+                        c2, 0.0f, 0.0f);
+                }
+            }
+            ctx.pop_clip();
+        }
+    }
+
+    if (m_image->is_svg) {
+        ktui::SvgEngine::draw_svg_xml_color(ctx, m_image->svg_xml, dst, 1.0f);
+    } else if (m_image->buffer && m_image->buffer->valid()) {
+        const auto& buf = *m_image->buffer;
+        const uint8_t* px = nullptr;
+        uint32_t rev = 0;
+        if (buf.is_animated()) {
+            const size_t fi = buf.sample_frame_index(std::chrono::steady_clock::now());
+            if (fi != m_last_anim_frame) {
+                m_last_anim_frame = fi;
+                ++m_anim_revision;
+            }
+            px = buf.frames[fi].pixels.data();
+            rev = m_anim_revision;
+        } else {
+            px = buf.frames.empty() ? buf.pixels.data() : buf.frames.front().pixels.data();
+        }
+        ctx.draw_direct_image(buf.cache_key, dst, buf.width, buf.height, px, 0.0f,
+                              ktui::Color{1.0f, 1.0f, 1.0f, 1.0f},
+                              ktui::Rect{0.0f, 0.0f, 1.0f, 1.0f}, rev);
+    }
+
+    ctx.pop_clip();
+}
+
+ktui::InputMessageResult RenderPhotoCanvas::handle_input_message(const ktui::InputMessage& msg) {
+    if (msg.kind != ktui::InputMessageKind::Pointer || !msg.pointer) {
+        return ktui::InputMessageResult::Ignored;
+    }
+
+    const auto& ev = *msg.pointer;
+
+    if (ev.kind_tag == ktui::PointerEventKind::Scroll) {
+        if (!m_image || !m_image->ok()) return ktui::InputMessageResult::Ignored;
+        const float dy = ev.delta.y;
+        if (std::abs(dy) > 1e-4f) {
+            const float factor = (dy > 0.0f) ? kZoomStep : (1.0f / kZoomStep);
+            zoom_at_point(effective_scale() * factor, ev.local_position);
+            return ktui::InputMessageResult::Handled;
+        }
+        return ktui::InputMessageResult::Ignored;
+    }
+
+    if (ev.kind_tag == ktui::PointerEventKind::PanZoomUpdate) {
+        if (!m_image || !m_image->ok()) return ktui::InputMessageResult::Ignored;
+        if (ev.scale > 0.01f && std::abs(ev.scale - 1.0f) > 1e-3f) {
+            zoom_at_point(effective_scale() * ev.scale, ev.local_position);
+            return ktui::InputMessageResult::Handled;
+        }
+        return ktui::InputMessageResult::Ignored;
+    }
+
+    if (ev.kind_tag == ktui::PointerEventKind::Down && ev.button == ktui::PointerButton::Primary) {
+        // Double-click toggles Fit <-> 100% (or opens file picker when empty)
+        const uint64_t now_ms = ev.timestamp_ms;
+        const float dx = ev.local_position.x - m_last_click_pos.x;
+        const float dy = ev.local_position.y - m_last_click_pos.y;
+        const bool is_dbl = (m_last_click_ms > 0 && now_ms >= m_last_click_ms &&
+                             (now_ms - m_last_click_ms) <= 360 &&
+                             (dx * dx + dy * dy) <= 36.0f);
+        m_last_click_ms = now_ms;
+        m_last_click_pos = ev.local_position;
+
+        if (is_dbl) {
+            m_last_click_ms = 0;
+            if (!m_image) {
+                if (m_on_open_requested) m_on_open_requested();
+            } else if (m_image->ok()) {
+                if (m_fit_mode) {
+                    zoom_at_point(1.0f, ev.local_position);
+                } else {
+                    zoom_fit();
+                }
+            }
+            return ktui::InputMessageResult::Handled;
+        }
+
+        if (m_image && m_image->ok()) {
+            m_dragging = true;
+            m_drag_last = ev.local_position;
+            cursor_shape = ktui::CursorShape::PointingHand;
+            return ktui::InputMessageResult::Handled;
+        }
+    }
+
+    if (ev.kind_tag == ktui::PointerEventKind::Move && m_dragging) {
+        const float dx = ev.local_position.x - m_drag_last.x;
+        const float dy = ev.local_position.y - m_drag_last.y;
+        m_drag_last = ev.local_position;
+        if (std::abs(dx) > 0.0f || std::abs(dy) > 0.0f) {
+            m_pan.x += dx;
+            m_pan.y += dy;
+            clamp_pan();
+            mark_needs_paint();
+        }
+        return ktui::InputMessageResult::Handled;
+    }
+
+    if ((ev.kind_tag == ktui::PointerEventKind::Up || ev.kind_tag == ktui::PointerEventKind::Cancel) && m_dragging) {
+        m_dragging = false;
+        cursor_shape = ktui::CursorShape::Arrow;
+        return ktui::InputMessageResult::Handled;
+    }
+
+    return ktui::InputMessageResult::Ignored;
+}
+
+} // namespace kphoto

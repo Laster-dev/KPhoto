@@ -1,0 +1,110 @@
+#pragma once
+
+#include "kernetile.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace kphoto {
+
+enum class ImageFormat : uint8_t {
+    Unknown = 0,
+    Jpeg,
+    Png,
+    WebP,
+    Gif,
+    Bmp,
+    Qoi,
+    Ico,
+    Cur,
+    Tga,
+    Psd,
+    Hdr,
+    Pnm,
+    Svg,
+    Tiff,
+    RawPreview,
+};
+
+inline const char* image_format_name(ImageFormat fmt) noexcept {
+    switch (fmt) {
+        case ImageFormat::Jpeg:       return "JPEG";
+        case ImageFormat::Png:        return "PNG";
+        case ImageFormat::WebP:       return "WebP";
+        case ImageFormat::Gif:        return "GIF";
+        case ImageFormat::Bmp:        return "BMP";
+        case ImageFormat::Qoi:        return "QOI";
+        case ImageFormat::Ico:        return "ICO";
+        case ImageFormat::Cur:        return "CUR";
+        case ImageFormat::Tga:        return "TGA";
+        case ImageFormat::Psd:        return "PSD";
+        case ImageFormat::Hdr:        return "HDR";
+        case ImageFormat::Pnm:        return "PNM";
+        case ImageFormat::Svg:        return "SVG";
+        case ImageFormat::Tiff:       return "TIFF";
+        case ImageFormat::RawPreview: return "RAW (Preview)";
+        default:                      return "Unknown";
+    }
+}
+
+struct ExifMetadata {
+    bool present{false};
+    uint16_t orientation{1};      // EXIF 1..8 (1=normal, 3=180, 6=90CW, 8=270CW, etc.)
+    std::string make;
+    std::string model;
+    std::string software;
+    std::string date_time;
+    std::string exposure_time;    // e.g. "1/250 s"
+    std::string f_number;         // e.g. "f/1.8"
+    std::string focal_length;     // e.g. "35 mm"
+    uint32_t iso{0};
+};
+
+struct DecodedImage {
+    std::string file_path;
+    std::string file_name;
+    uint64_t file_size_bytes{0};
+    ImageFormat format{ImageFormat::Unknown};
+    std::string codec_name;
+
+    uint32_t original_width{0};
+    uint32_t original_height{0};
+    bool is_svg{false};
+    std::string svg_xml;          // Populated when is_svg == true (infinite vector zoom)
+
+    std::shared_ptr<ktui::ImageBuffer> buffer; // RGBA8 static or animated frames
+    ExifMetadata exif;
+    std::string error_message;
+
+    [[nodiscard]] bool ok() const noexcept {
+        if (is_svg) return !svg_xml.empty() && original_width > 0 && original_height > 0;
+        return buffer && buffer->valid();
+    }
+
+    [[nodiscard]] bool is_animated() const noexcept {
+        return !is_svg && buffer && buffer->is_animated();
+    }
+
+    [[nodiscard]] size_t frame_count() const noexcept {
+        if (is_svg) return 1;
+        return buffer ? buffer->frame_count() : 0;
+    }
+};
+
+// Detect format strictly from file header magic bytes (with optional extension hint for TGA/RAW)
+ImageFormat detect_image_format(std::span<const uint8_t> bytes, std::string_view file_ext = {});
+
+// Read entire file into memory (cross-platform UTF-8 path support, zero exceptions)
+bool read_file_bytes(const std::string& utf8_path, std::vector<uint8_t>& out, uint64_t max_bytes = 256ULL * 1024 * 1024);
+
+// Apply EXIF orientation (1..8) in-place to a decoded RGBA8 ImageBuffer
+void apply_exif_orientation(ktui::ImageBuffer& buf, uint16_t orientation);
+
+// Rotate a decoded RGBA8 ImageBuffer by 90 degrees clockwise or counter-clockwise
+std::shared_ptr<ktui::ImageBuffer> rotate_image_90(const ktui::ImageBuffer& src, bool clockwise);
+
+} // namespace kphoto

@@ -1,0 +1,76 @@
+#pragma once
+
+#include "codec/decoded_image.hpp"
+#include "kernetile.hpp"
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace kphoto {
+
+class RenderPhotoCanvas final : public ktui::RenderBox {
+public:
+    RenderPhotoCanvas();
+
+    void set_image(std::shared_ptr<DecodedImage> img);
+    [[nodiscard]] const std::shared_ptr<DecodedImage>& image() const noexcept { return m_image; }
+
+    void set_on_zoom_changed(std::function<void(float)> cb) { m_on_zoom_changed = std::move(cb); }
+    void set_on_open_requested(std::function<void()> cb) { m_on_open_requested = std::move(cb); }
+
+    void zoom_in();
+    void zoom_out();
+    void zoom_fit();
+    void zoom_actual_size();
+    void rotate_90(bool clockwise);
+
+    [[nodiscard]] float current_zoom_percent() const noexcept;
+
+    void perform_layout() override;
+    void paint(ktui::PaintContext& ctx) override;
+    ktui::InputMessageResult handle_input_message(const ktui::InputMessage& msg) override;
+
+    // Called from animation tick if an animated image is playing
+    [[nodiscard]] bool needs_animation_tick() const noexcept;
+
+private:
+    [[nodiscard]] float compute_fit_scale() const noexcept;
+    [[nodiscard]] float effective_scale() const noexcept;
+    void zoom_at_point(float target_scale, ktui::PointF local_anchor);
+    void clamp_pan() noexcept;
+    void notify_zoom();
+
+    std::shared_ptr<DecodedImage> m_image;
+    bool m_fit_mode{true};
+    float m_scale{1.0f};
+    ktui::Vec2 m_pan{0.0f, 0.0f};
+
+    bool m_dragging{false};
+    ktui::PointF m_drag_last{0.0f, 0.0f};
+    uint64_t m_last_click_ms{0};
+    ktui::PointF m_last_click_pos{0.0f, 0.0f};
+    size_t m_last_anim_frame{0};
+    uint32_t m_anim_revision{0};
+
+    std::function<void(float)> m_on_zoom_changed;
+    std::function<void()> m_on_open_requested;
+};
+
+class PhotoCanvasWidget final : public ktui::Widget {
+public:
+    explicit PhotoCanvasWidget(std::shared_ptr<RenderPhotoCanvas> shared_node)
+        : m_node(std::move(shared_node)) {}
+
+    std::shared_ptr<ktui::RenderBox> create_render_node() override {
+        return m_node;
+    }
+
+    void update_render_node(std::shared_ptr<ktui::RenderBox>) override {}
+
+private:
+    std::shared_ptr<RenderPhotoCanvas> m_node;
+};
+
+} // namespace kphoto
